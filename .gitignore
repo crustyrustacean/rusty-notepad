@@ -1,0 +1,9 @@
+# gitignore configuration
+
+# IDE
+
+# Environment Variables
+.env
+
+# Build artifacts
+/target
