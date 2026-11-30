@@ -10,7 +10,7 @@ development happens. The two share patterns, [PAIN] numbering, and commentary �
 **when one learns, the other is updated.**
 
 ```
-cargo run --release     # opens a window; click it; watch the header
+cargo run --release     # opens a window; click it to focus; type; File menu saves/loads
 ```
 
 ---
@@ -20,9 +20,13 @@ cargo run --release     # opens a window; click it; watch the header
 A native Windows Notepad project with no framework, no wrapper crate, and no
 web stack — just Microsoft's [`windows` crate](https://crates.io/crates/windows)
 and the Win32 API underneath. It currently opens a window, paints itself
-(a rust-orange header over warm paper), tracks clicks, and reports live client
-dimensions. The destination is a real Notepad: menus, an edit control, a real
-text model, file open/save.
+(white paper, black ink), **accepts typed input** (`WM_CHAR` → document
+`String`, with Backspace, Enter, and word-wrapping at the window edge), draws
+a **File menu** (New / Open / Save / Exit), and **persists to disk**
+(`std::fs::write` / `read_to_string` — the fixed `rusty-notes.txt` path, real
+dialogs to come). The destination is a real Notepad: caret and click-to-place
+editing, file dialogs, scroll, DPI awareness, and eventually D2D/DirectWrite
+text and an async networking bridge.
 
 It is deliberately a **learning vehicle**: every architectural decision is
 commented in `src/main.rs`, and every new friction point gets a `[PAIN]`
@@ -76,6 +80,24 @@ The alignment commit also fixed real bugs the original carried:
   bitmap all leaked on close. `WM_DESTROY` now frees the box; brushes are
   RAII-wrapped (`AutoBrush`) and free at scope exit.
 
+## Bugs found since (and what they taught)
+
+- **The empty-buffer native crash** — the first launch died ~4 s in with
+  `0xC000041D` (STATUS_FATAL_USER_CALLBACK_EXCEPTION) before any keystroke.
+  Cause: `DrawTextW` faults inside GDI when handed **zero** UTF-16 units with
+  `DT_WORDBREAK` — a notepad's first automatic paint always has an empty
+  document. Fixed with `if !wide.is_empty() { DrawTextW(...) }`.
+  **Lessons:** (1) floor functions have preconditions they don't check — read
+  the Remarks before first use; (2) a *Rust* panic leaves a message and a
+  backtrace, a *native* crash leaves nothing — silence from the panic hook is
+  itself the diagnosis; (3) when in doubt, bisect by commenting out.
+- **The phantom File item** — a duplicate `AppendMenuW(..., MF_STRING, ...,
+  w!("File"))` targeting the *dropdown* instead of the menu *bar* put a
+  "File" item under Exit (clicking it sent an unmatched command ID, harmlessly
+  swallowed by the `_` arm). Found by comparing observed behavior against
+  intended structure. Lesson: `AppendMenuW`'s first argument is *which list*;
+  the flags say *what kind of item*.
+
 ## Architecture
 
 Same three layers as the boilerplate, hardened as the app grows:
@@ -94,22 +116,26 @@ input. The three kinds of state stay separated — what the app is *about*
 
 ## Roadmap
 
-In the order the need will be felt:
+In the order the need will be felt (✓ = shipped):
 
-1. **DPI awareness manifest** — without it the window renders at 96-DPI size
-   and blurs on scaled displays. First, always first.
-2. **The airlock, made real** — `RefCell` state + safe `dispatch`, replacing
-   the raw-pointer handler entry.
-3. **Menus** — File/Edit/Help: the classic "everything is a window" model
-   earning its keep. `WM_COMMAND` joins the message conventions tour.
-4. **An edit control** — the retained-mode decision: let the OS `EDIT` own
-   the text buffer (caret, selection, IME, clipboard, undo — decades deep)
-   while the app owns the *document* and orchestrates. Two copies of the
-   truth is the thing to avoid; one owner each is the discipline.
-5. **File open/save** — common dialogs, and the first real document state.
-6. **An HTTP fetcher** — the server-knowledge bridge: worker thread,
-   `PostMessage` as the channel back, UI thread never blocks. The smallest
-   app that demonstrates the whole circle.
+0. ✓ **Window, pump, WndProc, paint** — the skeleton (aligned with the boilerplate).
+1. ✓ **Typed input** — `WM_CHAR` into a document `String`, repaint on change.
+2. ✓ **Menus + commands** — `CreateMenu`/`AppendMenuW`/`SetMenu`; `WM_COMMAND`
+   dispatch by chosen command IDs; `std::fs` New/Open/Save/Exit.
+3. **Title-bar honesty** — filename + dirty flag (`*`) in the title, Exit
+   prompts before discarding changes.
+4. **Real file dialogs** — `GetOpenFileNameW`/`GetSaveFileNameW` replacing the
+   fixed `rusty-notes.txt` path.
+5. **The caret** — click to place, arrows to move, insert into the middle of
+   text. Where editing gets genuinely hard.
+6. **DPI awareness manifest** — without it the window renders at 96-DPI size
+   and blurs on scaled displays.
+7. **D2D/DirectWrite** — GPU-accelerated paint, real font shaping, replacing
+   the GDI `DrawTextW` arm.
+8. **Scroll** — for overflow beyond the client area.
+9. **An HTTP fetcher** — the server-knowledge bridge: async runtime, event
+   bridge over the message pump, UI thread never blocks. The smallest app that
+   demonstrates the whole circle.
 
 ## Provenance
 
