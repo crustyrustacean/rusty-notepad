@@ -30,33 +30,33 @@
 // Run:    cargo run --release
 
 use windows::{
-    core::{w, Error, Result},
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{
-            BeginPaint, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
-            InvalidateRect, SetBkMode, SetTextColor, DT_NOPREFIX, DT_SINGLELINE,
-            DRAW_TEXT_FORMAT, HBRUSH, PAINTSTRUCT, TRANSPARENT,
+            BeginPaint, CreateSolidBrush, DRAW_TEXT_FORMAT, DT_NOPREFIX, DT_WORDBREAK,
+            DeleteObject, DrawTextW, EndPaint, FillRect, HBRUSH, InvalidateRect, PAINTSTRUCT,
+            SetBkMode, SetTextColor, TRANSPARENT,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
-            GetWindowLongPtrW, LoadCursorW, PostQuitMessage, RegisterClassExW,
-            SetWindowLongPtrW, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_HREDRAW,
-            CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, IDC_ARROW, MSG, SW_SHOW,
-            WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_LBUTTONDOWN, WM_NCCREATE, WM_PAINT,
-            WM_SIZE, WNDCLASSEXW, WNDCLASS_STYLES, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+            AppendMenuW, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateMenu,
+            CreateWindowExW, DefWindowProcW, DispatchMessageW, GWLP_USERDATA, GetClientRect,
+            GetMessageW, GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MF_POPUP, MF_SEPARATOR,
+            MF_STRING, MSG, PostQuitMessage, RegisterClassExW, SW_SHOW, SetMenu, SetWindowLongPtrW,
+            ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_COMMAND,
+            WM_DESTROY, WM_NCCREATE, WM_PAINT, WM_SIZE, WNDCLASS_STYLES, WNDCLASSEXW,
+            WS_OVERLAPPEDWINDOW, WS_VISIBLE,
         },
     },
+    core::{Error, Result, w},
 };
 
 // ----------------------------------------------------------------------------
 // Per-window state (parked in GWLP_USERDATA via WM_NCCREATE — see boilerplate
 // [PAIN] #2/#4 for the full story of why this dance exists).
 struct AppState {
-    clicks: u32,
-    last_click: (i32, i32),
-    width: i32,  // client size, kept current by WM_SIZE
+    document: String,
+    width: i32, // client size, kept current by WM_SIZE
     height: i32,
 }
 
@@ -89,12 +89,7 @@ impl Drop for AutoBrush {
 // The WndProc: unsafe airlock + safe dispatch, per the boilerplate.
 // (Full reentrancy commentary lives in win32-boilerplate; the short form:
 // never hold a state reference across a call that might pump messages.)
-unsafe extern "system" fn wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // WM_NCCREATE: first message ever; park the state pointer that main()
     // smuggled through CreateWindowExW's lpparam. MUST fall through to
     // DefWindowProcW — an early return fails window creation silently.
@@ -124,6 +119,32 @@ fn wndproc_inner(
     state_ptr: *mut AppState,
 ) -> Result<LRESULT> {
     match msg {
+        // --- COMMANDS: WM_COMMAND carries a menu-item ID in wparam's low half ----
+        WM_COMMAND => {
+            if state_ptr.is_null() {
+                return Ok(LRESULT(0));
+            }
+            let id = (wparam.0 & 0xFFFF) as u32; // mask-and-shift: low 16 bits
+            match id {
+                100 => {
+                    let state = unsafe { &mut *state_ptr };
+                    state.document.clear();
+                }
+                101 => {
+                    let state = unsafe { &mut *state_ptr };
+                    state.document = std::fs::read_to_string("rusty-notes.txt").unwrap_or_default();
+                }
+                102 => {
+                    let state = unsafe { &mut *state_ptr };
+                    let _ = std::fs::write("rusty-notes.txt", &state.document);
+                }
+                103 => unsafe { PostQuitMessage(0) },
+                _ => {}
+            }
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            Ok(LRESULT(0))
+        }
+        
         WM_PAINT => {
             if state_ptr.is_null() {
                 return Ok(LRESULT(0));
@@ -135,50 +156,21 @@ fn wndproc_inner(
             let mut rc = RECT::default();
             unsafe { GetClientRect(hwnd, &mut rc)? };
 
-            // Notepad's body: warm paper tone. (Rust-orange header kept from
-            // the original software-rendered version — BGR byte order.)
-            let paper = AutoBrush::solid(COLORREF(0x00F5F0E8))?;
+            // Paper: fill the client area, draw the document over it
+            let paper = AutoBrush::solid(COLORREF(0x00FFFFFF))?;
             unsafe { FillRect(hdc, &rc, paper.0) };
 
-            let header_brush = AutoBrush::solid(COLORREF(0x000E41B7))?; // #B7410E rust
-            unsafe { FillRect(hdc, &RECT { bottom: 60, ..rc }, header_brush.0) };
-
-            unsafe { SetTextColor(hdc, COLORREF(0x00FFFFFF)) };
+            unsafe { SetTextColor(hdc, COLORREF(0x00000000)) };
             unsafe { SetBkMode(hdc, TRANSPARENT) };
-            let mut wide: Vec<u16> =
-                format!("Rusty Notepad — clicks: {} — client {}x{}", state.clicks, state.width, state.height)
-                    .encode_utf16()
-                    .collect();
-            let mut header_text = RECT {
-                left: 16,
-                top: 14,
-                right: rc.right,
-                bottom: 50,
-            };
-            unsafe {
-                DrawTextW(
-                    hdc,
-                    &mut wide,
-                    &mut header_text,
-                    DRAW_TEXT_FORMAT(DT_SINGLELINE.0 | DT_NOPREFIX.0),
-                )
-            };
 
-            // Click marker (ink blue) at last click.
-            let (x, y) = state.last_click;
-            if x > 0 {
-                let marker = AutoBrush::solid(COLORREF(0x00B76840))?;
-                let r = 12;
+            let mut wide: Vec<u16> = state.document.encode_utf16().collect();
+            if !wide.is_empty() {
                 unsafe {
-                    FillRect(
+                    DrawTextW(
                         hdc,
-                        &RECT {
-                            left: x - r,
-                            top: y - r,
-                            right: x + r,
-                            bottom: y + r,
-                        },
-                        marker.0,
+                        &mut wide,
+                        &mut rc,
+                        DRAW_TEXT_FORMAT(DT_WORDBREAK.0 | DT_NOPREFIX.0),
                     )
                 };
             }
@@ -201,16 +193,21 @@ fn wndproc_inner(
             Ok(LRESULT(0))
         }
 
-        WM_LBUTTONDOWN => {
+        // Typing: WM_CHAR carries one typed character in wparam
+        WM_CHAR => {
             if state_ptr.is_null() {
                 return Ok(LRESULT(0));
             }
             let state = unsafe { &mut *state_ptr };
-            state.clicks += 1;
-            state.last_click = (
-                (lparam.0 & 0xFFFF) as u16 as i16 as i32,         // x (signed!)
-                ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32, // y (signed!)
-            );
+            let ch = char::from_u32(wparam.0 as u32).unwrap_or('\0');
+            match ch {
+                '\u{8}' => {
+                    state.document.pop();
+                }
+                '\r' => state.document.push('\n'),
+                '\0' | '\u{7}' | '\u{1b}' => {}
+                _ => state.document.push(ch),
+            }
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             Ok(LRESULT(0))
         }
@@ -246,8 +243,7 @@ fn main() -> Result<()> {
         RegisterClassExW(&wcex);
 
         let state = Box::new(AppState {
-            clicks: 0,
-            last_click: (0, 0),
+            document: String::new(),
             width: 0,
             height: 0,
         });
@@ -266,6 +262,17 @@ fn main() -> Result<()> {
             Some(hinstance.into()),
             Some(Box::into_raw(state).cast()), // → WM_NCCREATE
         )?;
+
+        let menu = CreateMenu()?;
+        let file = CreateMenu()?;
+
+        AppendMenuW(file, MF_STRING, 100, w!("New"))?;
+        AppendMenuW(file, MF_STRING, 101, w!("Open"))?;
+        AppendMenuW(file, MF_STRING, 102, w!("Save"))?;
+        AppendMenuW(file, MF_SEPARATOR, 0, w!(""))?;
+        AppendMenuW(file, MF_STRING, 103, w!("Exit"))?;
+        AppendMenuW(menu, MF_POPUP, file.0 as usize, w!("File"))?;
+        SetMenu(hwnd, Some(menu))?;
 
         let _ = ShowWindow(hwnd, SW_SHOW);
 
