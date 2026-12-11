@@ -41,14 +41,15 @@ use windows::{
         UI::WindowsAndMessaging::{
             AppendMenuW, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateMenu,
             CreateWindowExW, DefWindowProcW, DispatchMessageW, GWLP_USERDATA, GetClientRect,
-            GetMessageW, GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MF_POPUP, MF_SEPARATOR,
-            MF_STRING, MSG, PostQuitMessage, RegisterClassExW, SW_SHOW, SetMenu, SetWindowLongPtrW,
-            ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_COMMAND,
-            WM_DESTROY, WM_NCCREATE, WM_PAINT, WM_SIZE, WNDCLASS_STYLES, WNDCLASSEXW,
-            WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+            GetMessageW, GetWindowLongPtrW, IDC_ARROW, IDYES, LoadCursorW, MB_ICONWARNING, MB_OK,
+            MB_YESNO, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PostQuitMessage,
+            RegisterClassExW, SW_SHOW, SetMenu, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+            TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_COMMAND, WM_DESTROY,
+            WM_NCCREATE, WM_PAINT, WM_SIZE, WNDCLASS_STYLES, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+            WS_VISIBLE,
         },
     },
-    core::{Error, Result, w},
+    core::{Error, HSTRING, Result, w},
 };
 
 // ----------------------------------------------------------------------------
@@ -56,12 +57,22 @@ use windows::{
 // [PAIN] #2/#4 for the full story of why this dance exists).
 struct AppState {
     document: String,
-    width: i32, // client size, kept current by WM_SIZE
+    file_name: Option<String>, // None = Untitled
+    dirty: bool,               // unsaved changes exist
+    width: i32,                // client size, kept current by WM_SIZE
     height: i32,
 }
 
 unsafe fn state(hwnd: HWND) -> *mut AppState {
     unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState }
+}
+
+// The title is a pure function of state: show it, keep it honest.
+unsafe fn update_title(hwnd: HWND, s: &AppState) {
+    let file = s.file_name.as_deref().unwrap_or("Untitled");
+    let star = if s.dirty { "*" } else { "" };
+    let title = format!("{star}{file} \u{2014} Rusty NotePad");
+    let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(title)) };
 }
 
 // ----------------------------------------------------------------------------
@@ -129,22 +140,58 @@ fn wndproc_inner(
                 100 => {
                     let state = unsafe { &mut *state_ptr };
                     state.document.clear();
+                    state.file_name = None;
+                    state.dirty = false;
+                    unsafe { update_title(hwnd, &state) };
                 }
                 101 => {
                     let state = unsafe { &mut *state_ptr };
                     state.document = std::fs::read_to_string("rusty-notes.txt").unwrap_or_default();
+                    state.file_name = Some("rusty-notes.txt".to_string());
+                    state.dirty = false;
+                    unsafe { update_title(hwnd, &state) };
                 }
                 102 => {
                     let state = unsafe { &mut *state_ptr };
                     let _ = std::fs::write("rusty-notes.txt", &state.document);
+                    state.file_name = Some("rusty-notes.txt".to_string());
+                    state.dirty = false;
+                    unsafe { update_title(hwnd, &state) };
                 }
-                103 => unsafe { PostQuitMessage(0) },
+                103 => {
+                    let state = unsafe { &mut *state_ptr };
+                    if state.dirty {
+                        // The ask: Exit only proceeds on a clean document.
+                        let answer = unsafe {
+                            MessageBoxW(
+                                Some(hwnd),
+                                &HSTRING::from("Discard unsaved changes?"),
+                                w!("Rusty NotePad"),
+                                MB_YESNO | MB_ICONWARNING,
+                            )
+                        };
+                        if answer != IDYES {
+                            return Ok(LRESULT(0)); // user said no: swallow the command
+                        }
+                    }
+                    unsafe { PostQuitMessage(0) };
+                }
+                500 => {
+                    unsafe {
+                        MessageBoxW(
+                            Some(hwnd),
+                            &HSTRING::from("Rusty NotePad — built on the win32 floor"),
+                            w!("About Rusty NotePad"),
+                            MB_OK,
+                        )
+                    };
+                }
                 _ => {}
             }
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             Ok(LRESULT(0))
         }
-        
+
         WM_PAINT => {
             if state_ptr.is_null() {
                 return Ok(LRESULT(0));
@@ -208,6 +255,8 @@ fn wndproc_inner(
                 '\0' | '\u{7}' | '\u{1b}' => {}
                 _ => state.document.push(ch),
             }
+            state.dirty = true;
+            unsafe { update_title(hwnd, &state) };
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             Ok(LRESULT(0))
         }
@@ -244,6 +293,8 @@ fn main() -> Result<()> {
 
         let state = Box::new(AppState {
             document: String::new(),
+            file_name: None,
+            dirty: false,
             width: 0,
             height: 0,
         });
@@ -265,13 +316,22 @@ fn main() -> Result<()> {
 
         let menu = CreateMenu()?;
         let file = CreateMenu()?;
+        let edit = CreateMenu()?;
+        let format = CreateMenu()?;
+        let view = CreateMenu()?;
+        let help = CreateMenu()?;
 
+        AppendMenuW(menu, MF_POPUP, file.0 as usize, w!("File"))?;
         AppendMenuW(file, MF_STRING, 100, w!("New"))?;
         AppendMenuW(file, MF_STRING, 101, w!("Open"))?;
         AppendMenuW(file, MF_STRING, 102, w!("Save"))?;
         AppendMenuW(file, MF_SEPARATOR, 0, w!(""))?;
         AppendMenuW(file, MF_STRING, 103, w!("Exit"))?;
-        AppendMenuW(menu, MF_POPUP, file.0 as usize, w!("File"))?;
+        AppendMenuW(menu, MF_POPUP, edit.0 as usize, w!("Edit"))?;
+        AppendMenuW(menu, MF_POPUP, format.0 as usize, w!("Format"))?;
+        AppendMenuW(menu, MF_POPUP, view.0 as usize, w!("View"))?;
+        AppendMenuW(menu, MF_POPUP, help.0 as usize, w!("Help"))?;
+        AppendMenuW(help, MF_STRING, 500, w!("About"))?;
         SetMenu(hwnd, Some(menu))?;
 
         let _ = ShowWindow(hwnd, SW_SHOW);
