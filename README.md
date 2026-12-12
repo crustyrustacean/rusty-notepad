@@ -29,7 +29,7 @@ editing, file dialogs, scroll, DPI awareness, and eventually D2D/DirectWrite
 text and an async networking bridge.
 
 It is deliberately a **learning vehicle**: every architectural decision is
-commented in `src/main.rs`, and every new friction point gets a `[PAIN]`
+commented at the line it shaped, and every new friction point gets a `[PAIN]`
 marker at the exact line that caused it.
 
 ## Relationship to the boilerplate
@@ -100,12 +100,32 @@ The alignment commit also fixed real bugs the original carried:
 
 ## Architecture
 
-Same three layers as the boilerplate, hardened as the app grows:
+Same three layers as the boilerplate, hardened (as of 0.3.0) into module
+boundaries the compiler enforces:
 
-1. **The floor** — `windows::Win32::*`, raw and `unsafe`, C rules.
-2. **The wrappers** — owning types that uphold invariants the floor violates
-   (`AutoBrush` today; handles, fonts, and a safe window wrapper as needed).
-3. **The app** — document state, view state, and the paint loop, in safe Rust.
+```
+src/
+├── lib.rs          — module map
+├── app.rs          — the app layer, #![forbid(unsafe_code)]: AppState,
+│                     Command, the declarative MENU, handlers -> Effects
+├── bin/main.rs     — the bootstrap: make state, make window, pump
+└── win/            — the floor: the only tree that names windows::Win32
+    ├── mod.rs        — run(): register class, create window, message pump
+    ├── airlock.rs    — the WndProc boundary + Effect execution
+    ├── paint.rs      — WM_PAINT, renders from owned data
+    ├── menu.rs       — builds the real menu from app::MENU
+    └── wrappers.rs   — RAII types (AutoBrush)
+```
+
+1. **The floor** (`src/win/`) — `windows::Win32::*`, raw and `unsafe`, C
+   rules. The only tree allowed to name it.
+2. **The wrappers** (`win/wrappers.rs`) — owning types that uphold invariants
+   the floor violates (`AutoBrush` today; handles, fonts, a safe window
+   wrapper as needed).
+3. **The app** (`app.rs`) — document state, view state, and the reactions to
+   OS events, in safe Rust under `#![forbid(unsafe_code)]`: the OS is
+   unreachable from it, so the state machine runs in `cargo test` with no
+   window attached.
 
 State discipline (the part I keep front of mind): the window is a *pure
 function of* `AppState`. Handlers mutate state and invalidate; `WM_PAINT`
@@ -113,6 +133,16 @@ renders from state and nothing else; no handler ever draws in response to
 input. The three kinds of state stay separated — what the app is *about*
 (document), how you're *looking* at it (view), and what the OS owns
 (platform).
+
+**The app decides; the floor acts.** Handlers in `app.rs` return `Effect`s —
+intentions (`Changed`, `ConfirmDiscard`, `Quit`, …) — and the floor's airlock
+executes them as Win32 calls. Supporting invariant: **owned data crosses every
+boundary**. No reference derived from the raw state pointer survives a call
+that can reenter (`MessageBoxW` pumps messages), which converts the classic
+reentrancy hazard into a shape the borrow checker can see. State parks at
+`WM_NCCREATE` and frees at `WM_NCDESTROY` — the true last message — with
+`GWLP_USERDATA` nulled after the free, so a stray late message finds null,
+not freed memory.
 
 ## Roadmap
 
