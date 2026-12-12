@@ -36,9 +36,18 @@ use windows::Win32::{
 };
 use windows::core::{HSTRING, Result, w};
 
+use super::d2d::D2dRenderer;
 use crate::app::{self, AppState, Command, Effect};
 
-// Per-window state parked in GWLP_USERDATA (boilerplate [PAIN] #2/#4: parked
+// What lives in GWLP_USERDATA: the app's state AND the floor's renderer.
+// (The renderer is platform state -- it belongs here, not in app.rs, which
+// must stay OS-blind.)
+pub struct WindowBundle {
+    pub state: AppState,
+    pub renderer: D2dRenderer,
+}
+
+// Per-window bundle parked in GWLP_USERDATA (boilerplate [PAIN] #2/#4: parked
 // at WM_NCCREATE, so messages arriving DURING creation see real state).
 //
 // SAFETY: returns a raw pointer only. The pointer is valid from WM_NCCREATE
@@ -46,8 +55,8 @@ use crate::app::{self, AppState, Command, Effect};
 // Dereferencing it is sound only between those two points, on the thread
 // that pumps this window's messages (Windows delivers WndProc calls for one
 // window on one thread, serialized -- there is no concurrent accessor).
-unsafe fn state(hwnd: HWND) -> *mut AppState {
-    unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState }
+unsafe fn bundle(hwnd: HWND) -> *mut WindowBundle {
+    unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowBundle }
 }
 
 // ----------------------------------------------------------------------------
@@ -65,27 +74,29 @@ pub(super) unsafe extern "system" fn wndproc(
     if msg == WM_NCCREATE {
         // SAFETY: lparam is a pointer to CREATESTRUCTW for this message by
         // the Win32 contract (per MSDN); lpCreateParams is the value main()
-        // passed to CreateWindowExW -- our Box<AppState>, still owned by the
-        // allocation.
+        // passed to CreateWindowExW -- our Box<WindowBundle>, still owned by
+        // the allocation.
         let cs = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
-        let state_ptr = cs.lpCreateParams.cast::<AppState>();
+        let state_ptr = cs.lpCreateParams.cast::<WindowBundle>();
         // SAFETY: parking the one-time initialization value; GWLP_USERDATA
         // starts null and this message is delivered exactly once.
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize) };
     }
 
-    // SAFETY: see `state` above -- valid WM_NCCREATE..=WM_NCDESTROY. (After
-    // WM_NCDESTROY this reads the null we parked there; the null-checks in
-    // wndproc_inner turn a stray late message into a no-op, not a crash.)
-    let state_ptr = unsafe { state(hwnd) };
+    // SAFETY: see `bundle` above -- valid WM_NCCREATE..=WM_NCDESTROY. (After
+    // WM_NCDESTROY this reads the null we parked there; the null-check in
+    // wndproc_inner turns a stray late message into a no-op, not a crash.)
+    let state_ptr = unsafe { bundle(hwnd) };
 
-    // WM_NCDESTROY is the LAST message: free the box, then blind the slot so
-    // nothing -- not even us -- can reach freed memory afterward.
+    // WM_NCDESTROY is the LAST message: free the bundle, then blind the
+    // slot so nothing -- not even us -- can reach freed memory afterward.
     if msg == WM_NCDESTROY {
         if !state_ptr.is_null() {
             // SAFETY: the pointer was created by exactly one Box::into_raw in
             // run() and has never been freed elsewhere; WM_NCDESTROY runs
-            // once, after which the slot is nulled below.
+            // once, after which the slot is nulled below. Dropping the
+            // bundle releases the D2D COM references (factory/format/target)
+            // and the app state together.
             drop(unsafe { Box::from_raw(state_ptr) });
             // SAFETY: writing null over the parked slot.
             unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
@@ -111,11 +122,11 @@ fn wndproc_inner(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-    state_ptr: *mut AppState,
+    bundle_ptr: *mut WindowBundle,
 ) -> Result<LRESULT> {
     // State-dependent arms are no-ops before park / after free: a message
-    // arriving without live state has nothing to act on.
-    if state_ptr.is_null() {
+    // arriving without a live bundle has nothing to act on.
+    if bundle_ptr.is_null() {
         return Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) });
     }
 
@@ -127,8 +138,8 @@ fn wndproc_inner(
                 // One short borrow: effect + owned title, gone by the
                 // semicolon -- execute() runs borrow-free.
                 let (effect, title) = {
-                    let s = unsafe { &mut *state_ptr };
-                    (app::handle_command(s, command), s.title())
+                    let b = unsafe { &mut *bundle_ptr };
+                    (app::handle_command(&mut b.state, command), b.state.title())
                 };
                 execute(hwnd, effect, &title)?;
             }
@@ -138,8 +149,8 @@ fn wndproc_inner(
         WM_CHAR => {
             let ch = char::from_u32(wparam.0 as u32).unwrap_or('\0');
             let (effect, title) = {
-                let s = unsafe { &mut *state_ptr };
-                (app::handle_char(s, ch), s.title())
+                let b = unsafe { &mut *bundle_ptr };
+                (app::handle_char(&mut b.state, ch), b.state.title())
             };
             execute(hwnd, effect, &title)?;
             Ok(LRESULT(0))
@@ -148,22 +159,39 @@ fn wndproc_inner(
         WM_SIZE => {
             let w = (lparam.0 & 0xFFFF) as u16 as i32;
             let h = ((lparam.0 >> 16) & 0xFFFF) as u16 as i32;
-            let _ = app::handle_resize(unsafe { &mut *state_ptr }, w, h);
-            // CS_HREDRAW|CS_VREDRAW forces the repaint; nothing to execute.
+            let b = unsafe { &mut *bundle_ptr };
+            let _ = app::handle_resize(&mut b.state, w, h);
+            // The D2D surface tracks the window's physical pixel size.
+            // CS_HREDRAW|CS_VREDRAW forces the repaint right after; no
+            // separate invalidate needed.
+            b.renderer.resize(hwnd, w, h)?;
             Ok(LRESULT(0))
         }
 
         WM_PAINT => {
             // Summarize the document into owned UTF-16 and END the borrow
-            // before calling into GDI (BeginPaint can send messages).
-            let wide: Vec<u16> = unsafe { (*state_ptr).document_utf16() };
-            super::paint::paint(hwnd, &wide)
+            // before calling the renderer (EndDraw can pump). The GDI
+            // renderer in paint.rs is retired but kept for reference.
+            // SAFETY: bundle is live (checked non-null above); the borrow
+            // starts and ends within this arm -- the renderer never sees
+            // app state, only owned UTF-16.
+            let b = unsafe { &mut *bundle_ptr };
+            let wide = b.state.document_utf16();
+            b.renderer.paint(hwnd, &wide)?;
+            Ok(LRESULT(0))
         }
 
         WM_DESTROY => {
-            // Teardown begins; children say goodbye here. We own no children
-            // yet -- nothing to do except let DefWindowProcW run. (The box
-            // is freed at WM_NCDESTROY, the LAST message -- see wndproc.)
+            // Teardown begins; children say goodbye here. Post the quit
+            // signal NOW: WM_DESTROY is the reliable spot for a single
+            // PostQuitMessage (WM_NCDESTROY, our free point, can be
+            // preceded by reentrant messages we don't want to double-post
+            // from; WM_DESTROY runs exactly once per window).
+            // [PAIN] -- this was dropped in the WM_NCDESTROY refactor: the
+            // X button destroyed the window but nothing ever posted
+            // WM_QUIT, so the pump never woke. DefWindowProcW does NOT do
+            // this for you.
+            unsafe { PostQuitMessage(0) };
             Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
         }
 

@@ -8,4 +8,4 @@ name = "rusty-notepad"
 path = "src/bin/main.rs"
 
 [dependencies]
-windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader"] }
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }

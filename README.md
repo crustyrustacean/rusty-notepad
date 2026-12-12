@@ -71,6 +71,13 @@ rebuilding typography, layout, and input by hand.
 available for *specific surfaces* later (an owner-drawn control, a custom
 visualization) without being the whole strategy. Don't be hostage to it.
 
+**Second decision (0.3.0):** the rendering floor moved up to Direct2D +
+DirectWrite — GPU-accelerated, shaped text, DPI-aware. GDI remains the
+*windowing* floor (messages, update regions — see the repaint-storm bug
+below), but no more rendering through it. Same reasoning as the first
+decision, one level up: a renderer you own beats a renderer you borrow,
+and DWrite's hit-testing is what makes the caret item tractable.
+
 The alignment commit also fixed real bugs the original carried:
 
 - **State race** — the app state used to be parked in `GWLP_USERDATA` *after*
@@ -81,6 +88,31 @@ The alignment commit also fixed real bugs the original carried:
   RAII-wrapped (`AutoBrush`) and free at scope exit.
 
 ## Bugs found since (and what they taught)
+
+- **The invisible repaint storm (D2D edition)** — after swapping the GDI
+  renderer for Direct2D, the app silently repainted ~90x/second forever.
+  Symptoms looked unrelated: Help > About "didn't pop up" (its dialog window
+  starved behind the self-generated `WM_PAINT` backlog) and the X button
+  felt like it needed Ctrl-C (the thread was saturated repainting). Cause:
+  **GDI's `BeginPaint`/`EndPaint` validate the Win32 update region as a side
+  effect; D2D's `BeginDraw`/`EndDraw` do not.** The new renderer never told
+  Windows "this window is clean now," so Windows dutifully kept sending
+  `WM_PAINT`. Fixed with an explicit `ValidateRect` after the frame.
+  **Lessons:** (1) an HWND app is never "pure D2D" — the windowing floor is
+  GDI-shaped and its contracts (update regions!) still bind you; (2) a bug
+  in *frequency* shows up as bugs in *latency* elsewhere — diagnose storms
+  by counting messages, not by staring at the visible symptom; (3) swapping
+  a renderer swaps invisible contracts, not just draw calls.
+- **The quit that never was** — clicking X destroyed the window but left the
+  process alive (Ctrl-C territory). Regression from the `WM_NCDESTROY`
+  refactor: moving the state free also *moved the* `PostQuitMessage(0)` out
+  of `WM_DESTROY`, on the wrong belief that `DefWindowProcW` would quit.
+  **It never does — only the app posts `WM_QUIT`.** Restored in
+  `WM_DESTROY` (runs exactly once; `WM_NCDESTROY` can be preceded by
+  reentrant messages, so it's the wrong place for a one-shot quit).
+  **Lessons:** (1) `WM_DESTROY` ≠ teardown-by-DefWindowProc; the pump's
+  exit is *your* job; (2) refactors move behavior, not just code — diff
+  what a handler *did*, not just where it lives.
 
 - **The empty-buffer native crash** — the first launch died ~4 s in with
   `0xC000041D` (STATUS_FATAL_USER_CALLBACK_EXCEPTION) before any keystroke.
@@ -117,11 +149,16 @@ src/
     └── wrappers.rs   — RAII types (AutoBrush)
 ```
 
-1. **The floor** (`src/win/`) — `windows::Win32::*`, raw and `unsafe`, C
-   rules. The only tree allowed to name it.
-2. **The wrappers** (`win/wrappers.rs`) — owning types that uphold invariants
-   the floor violates (`AutoBrush` today; handles, fonts, a safe window
-   wrapper as needed).
+1. **The windowing floor** (`src/win/`) — `windows::Win32::*`, raw and
+   `unsafe`, C rules. The only tree allowed to name it. This floor is GDI-
+   shaped (messages, update regions) and no HWND app escapes it.
+2. **The rendering floor** (`win/d2d.rs`) — **declared as Direct2D +
+   DirectWrite: the lowest level this project goes to put pixels on screen.**
+   Below it sits D3D/DirectComposition; above it sit WinUI/DirectComposition
+   visuals — both deliberately out of scope. (The simple
+   `ID2D1HwndRenderTarget` path is the chosen D2D level; a
+   `ID2D1DeviceContext` + DirectComposition upgrade would be visiting the
+   floor beneath this floor, and only a [PAIN] would justify it.)
 3. **The app** (`app.rs`) — document state, view state, and the reactions to
    OS events, in safe Rust under `#![forbid(unsafe_code)]`: the OS is
    unreachable from it, so the state machine runs in `cargo test` with no
@@ -152,16 +189,22 @@ In the order the need will be felt (✓ = shipped):
 1. ✓ **Typed input** — `WM_CHAR` into a document `String`, repaint on change.
 2. ✓ **Menus + commands** — `CreateMenu`/`AppendMenuW`/`SetMenu`; `WM_COMMAND`
    dispatch by chosen command IDs; `std::fs` New/Open/Save/Exit.
-3. **Title-bar honesty** — filename + dirty flag (`*`) in the title, Exit
+3. ✓ **Title-bar honesty** — filename + dirty flag (`*`) in the title, Exit
    prompts before discarding changes.
 4. **Real file dialogs** — `GetOpenFileNameW`/`GetSaveFileNameW` replacing the
    fixed `rusty-notes.txt` path.
 5. **The caret** — click to place, arrows to move, insert into the middle of
-   text. Where editing gets genuinely hard.
-6. **DPI awareness manifest** — without it the window renders at 96-DPI size
-   and blurs on scaled displays.
-7. **D2D/DirectWrite** — GPU-accelerated paint, real font shaping, replacing
-   the GDI `DrawTextW` arm.
+   text. Where editing gets genuinely hard. Now standing on DirectWrite:
+   `IDWriteTextLayout` gives `HitTestPoint` (click -> index) and
+   `HitTestTextPosition` (index -> point) — the two primitives the caret
+   needs; the index math stays pure and testable in `app.rs`.
+6. **DPI awareness manifest** — half-collapsed into item 7 (text and layout
+   are DPI-scaled by the render target); what remains is the per-monitor
+   manifest so window chrome resizes crisply across mixed-DPI monitors.
+7. ✓ **D2D/DirectWrite** — GPU-accelerated paint, real font shaping,
+   replacing the GDI arm. Also **declared the rendering floor**: no lower
+   than D2D/DWrite for pixels. (GDI renderer deleted; the lesson lives in
+   git history and the repaint-storm bug report above.)
 8. **Scroll** — for overflow beyond the client area.
 9. **An HTTP fetcher** — the server-knowledge bridge: async runtime, event
    bridge over the message pump, UI thread never blocks. The smallest app that

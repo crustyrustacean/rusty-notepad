@@ -7,9 +7,11 @@
 //
 // Modules:
 //   airlock  -- the WndProc: unsafe boundary + safe per-message dispatch
-//   paint    -- WM_PAINT: render purely from AppState
+//   d2d      -- the Direct2D/DirectWrite renderer -- THE rendering floor.
+//               (Declared 0.3.0: no lower than D2D/DWrite for pixels; GDI
+//               survives only as the windowing model underneath -- WM_PAINT,
+//               update regions, ValidateRect -- which no HWND app escapes.)
 //   menu     -- renders app::MENU (a declarative tree) with AppendMenuW
-//   wrappers -- RAII types (AutoBrush)
 //
 // The airlock pattern (full commentary in win32-boilerplate): WndProc is the
 // one place the floor reaches up into app code. Handlers return Result;
@@ -17,9 +19,8 @@
 // across a call that might pump messages (MessageBoxW does!).
 
 mod airlock;
+mod d2d;
 mod menu;
-mod paint;
-mod wrappers;
 
 use windows::core::{w, HSTRING, Result};
 use windows::Win32::{
@@ -49,7 +50,14 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
     };
     unsafe { wm::RegisterClassExW(&wcex) };
 
-    let state = Box::new(app::AppState::default());
+    // App state (safe, in app.rs) and the D2D renderer (floor) travel
+    // together in one box, smuggled through CreateWindowExW's lpparam and
+    // parked at WM_NCCREATE. The renderer is floor-owned platform state;
+    // the app layer never sees it.
+    let bundle = Box::new(airlock::WindowBundle {
+        state: app::AppState::default(),
+        renderer: d2d::D2dRenderer::new().expect("D2D factories"),
+    });
 
     let hwnd = unsafe {
         wm::CreateWindowExW(
@@ -60,7 +68,7 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
             wm::CW_USEDEFAULT, wm::CW_USEDEFAULT, width, height,
             None, None,
             Some(hinstance.into()),
-            Some(Box::into_raw(state).cast()), // smuggled to WM_NCCREATE
+            Some(Box::into_raw(bundle).cast()), // smuggled to WM_NCCREATE
         )?
     };
 
