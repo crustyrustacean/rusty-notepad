@@ -12,3 +12,6 @@
 
 # the notepad's own save file (app output, not source)
 rusty-notes.txt
+
+# session plans
+.plans/
