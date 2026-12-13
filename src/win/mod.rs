@@ -35,6 +35,8 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
     let bundle = Box::new(airlock::WindowBundle {
         state: app::AppState::default(),
         renderer: d2d::D2dRenderer::new().expect("D2D factories"),
+        caret_visible: true,
+        focused: false,
     });
 
     let hwnd = unsafe {

@@ -8,21 +8,31 @@
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     Graphics::Gdi::InvalidateRect,
+    UI::Input::KeyboardAndMouse::{
+        VK_DELETE, VK_END, VK_HOME, VK_LEFT, VK_RIGHT,
+    },
     UI::WindowsAndMessaging::{
-        CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, MB_ICONWARNING, MB_OK,
-        MB_YESNO, MessageBoxW, PostQuitMessage, SetWindowLongPtrW, SetWindowTextW, WM_CHAR,
-        WM_COMMAND, WM_DESTROY, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SIZE, IDYES,
+        CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, KillTimer, MB_ICONWARNING,
+        MB_OK, MB_YESNO, MessageBoxW, PostQuitMessage, SetTimer, SetWindowLongPtrW,
+        SetWindowTextW, WM_CHAR, WM_COMMAND, WM_DESTROY, WM_KILLFOCUS, WM_KEYDOWN, WM_NCCREATE,
+        WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER, IDYES,
     },
 };
 use windows::core::{HSTRING, Result, w};
 
 use super::d2d::D2dRenderer;
-use crate::app::{self, AppState, Command, Effect};
+use crate::app::{self, AppState, Command, Effect, Move};
 
 pub struct WindowBundle {
     pub state: AppState,
     pub renderer: D2dRenderer,
+    /// Presentation-only: whether the caret is drawn this frame.
+    pub caret_visible: bool,
+    pub focused: bool,
 }
+
+const CARET_TIMER_ID: usize = 1;
+const CARET_BLINK_MS: u32 = 530;
 
 // SAFETY: valid from WM_NCCREATE (park) through WM_NCDESTROY (free). WndProc
 // calls for one window arrive on one thread, serialized.
@@ -85,6 +95,7 @@ fn wndproc_inner(
                 // Borrow ends at the semicolon; execute() runs borrow-free.
                 let (effect, title) = {
                     let b = unsafe { &mut *bundle_ptr };
+                    b.caret_visible = true;
                     (app::handle_command(&mut b.state, command), b.state.title())
                 };
                 execute(hwnd, effect, &title)?;
@@ -96,9 +107,59 @@ fn wndproc_inner(
             let ch = char::from_u32(wparam.0 as u32).unwrap_or('\0');
             let (effect, title) = {
                 let b = unsafe { &mut *bundle_ptr };
+                b.caret_visible = true;
                 (app::handle_char(&mut b.state, ch), b.state.title())
             };
             execute(hwnd, effect, &title)?;
+            Ok(LRESULT(0))
+        }
+
+        WM_KEYDOWN => {
+            let key = (wparam.0 & 0xFFFF) as u16;
+            let (effect, title) = {
+                let b = unsafe { &mut *bundle_ptr };
+                b.caret_visible = true;
+                let effect = match key {
+                    k if k == VK_DELETE.0 => Some(app::handle_delete(&mut b.state)),
+                    k if k == VK_LEFT.0 => app::handle_move(&mut b.state, Move::Left),
+                    k if k == VK_RIGHT.0 => app::handle_move(&mut b.state, Move::Right),
+                    k if k == VK_HOME.0 => app::handle_move(&mut b.state, Move::LineStart),
+                    k if k == VK_END.0 => app::handle_move(&mut b.state, Move::LineEnd),
+                    // Up/Down need line geometry: resolved by the floor in slice 3.
+                    _ => None,
+                };
+                let effect = effect.unwrap_or(Effect::Nothing);
+                // Moving the caret never changes the title.
+                let title = if effect == Effect::Changed { b.state.title() } else { String::new() };
+                (effect, title)
+            };
+            execute(hwnd, effect, &title)?;
+            Ok(LRESULT(0))
+        }
+
+        WM_SETFOCUS => {
+            let b = unsafe { &mut *bundle_ptr };
+            b.focused = true;
+            b.caret_visible = true;
+            unsafe { SetTimer(Some(hwnd), CARET_TIMER_ID, CARET_BLINK_MS, None) };
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            Ok(LRESULT(0))
+        }
+
+        WM_KILLFOCUS => {
+            let b = unsafe { &mut *bundle_ptr };
+            b.focused = false;
+            let _ = unsafe { KillTimer(Some(hwnd), CARET_TIMER_ID) };
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            Ok(LRESULT(0))
+        }
+
+        WM_TIMER => {
+            if wparam.0 as usize == CARET_TIMER_ID {
+                let b = unsafe { &mut *bundle_ptr };
+                b.caret_visible = !b.caret_visible;
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            }
             Ok(LRESULT(0))
         }
 
@@ -115,11 +176,17 @@ fn wndproc_inner(
             // Owned copy: no state borrow is live inside the renderer.
             let b = unsafe { &mut *bundle_ptr };
             let wide = b.state.document_utf16();
-            b.renderer.paint(hwnd, &wide)?;
+            let caret = if b.focused && b.caret_visible {
+                Some(utf16_pos(&b.state))
+            } else {
+                None
+            };
+            b.renderer.paint(hwnd, &wide, caret)?;
             Ok(LRESULT(0))
         }
 
         WM_DESTROY => {
+            let _ = unsafe { KillTimer(Some(hwnd), CARET_TIMER_ID) };
             // Only the app posts WM_QUIT; DefWindowProcW never does.
             unsafe { PostQuitMessage(0) };
             Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
@@ -129,10 +196,19 @@ fn wndproc_inner(
     }
 }
 
+/// UTF-16 text position of the caret, in DirectWrite's units.
+fn utf16_pos(s: &AppState) -> u16 {
+    s.document[..s.caret_offset()].encode_utf16().count() as u16
+}
+
 fn execute(hwnd: HWND, effect: Effect, title: &str) -> Result<()> {
     match effect {
         Effect::Changed => {
             let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(title)) };
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+        }
+        // Text unchanged: repaint only.
+        Effect::CaretMoved => {
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
         }
         Effect::Nothing => {}

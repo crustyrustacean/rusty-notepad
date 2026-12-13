@@ -12,6 +12,7 @@ pub struct AppState {
     pub dirty: bool,               // unsaved changes exist
     pub width: i32,                // client size, kept current by Resize
     pub height: i32,
+    pub caret: usize,              // char index into `document`; always <= char count
 }
 
 impl AppState {
@@ -97,6 +98,8 @@ pub enum Effect {
     /// State changed: retitle and repaint.
     Changed,
     Nothing,
+    /// Caret moved; text unchanged.
+    CaretMoved,
     /// Dirty Exit: ask before discarding.
     ConfirmDiscard,
     About,
@@ -107,6 +110,7 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
     match command {
         Command::FileNew => {
             s.document.clear();
+            s.caret = 0;
             s.file_name = None;
             s.dirty = false;
             Effect::Changed
@@ -114,6 +118,7 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
         Command::FileOpen => {
             // TODO(4): real file dialogs; fixed path until then.
             s.document = std::fs::read_to_string("rusty-notes.txt").unwrap_or_default();
+            s.caret = 0;
             s.file_name = Some("rusty-notes.txt".to_string());
             s.dirty = false;
             Effect::Changed
@@ -135,25 +140,104 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
     }
 }
 
-pub fn handle_char(s: &mut AppState, ch: char) -> Effect {
-    match ch {
-        '\u{8}' => {
-            s.document.pop();
-        }
-        '\r' => s.document.push('\n'),
-        // NUL, bell, ESC: not document text.
-        '\0' | '\u{7}' | '\u{1b}' => {}
-        _ => s.document.push(ch),
+/// Byte offset of the `n`-th char boundary. `n` is clamped to the char count.
+pub fn byte_offset(s: &str, n: usize) -> usize {
+    s.char_indices().map(|(i, _)| i).nth(n).unwrap_or(s.len())
+}
+
+pub fn char_count(s: &str) -> usize {
+    s.chars().count()
+}
+
+impl AppState {
+    pub fn caret_offset(&self) -> usize {
+        byte_offset(&self.document, self.caret)
     }
-    if matches!(ch, '\0' | '\u{7}' | '\u{1b}') {
-        Effect::Nothing
-    } else {
-        s.dirty = true;
-        Effect::Changed
+
+    pub fn clamp_caret(&mut self) {
+        self.caret = self.caret.min(char_count(&self.document));
+    }
+
+    fn insert(&mut self, c: char) {
+        let at = self.caret_offset();
+        self.document.insert(at, c);
+        self.caret += 1;
+        self.dirty = true;
     }
 }
 
-pub fn handle_resize(s: &mut AppState, width: i32, height: i32) -> Effect {
+// Vertical moves need line geometry the app layer does not have; the floor
+// answers them by hit-testing and reports the resulting index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    Left,
+    Right,
+    LineStart,
+    LineEnd,
+    Up,
+    Down,
+}
+
+pub fn handle_char(s: &mut AppState, ch: char) -> Effect {
+    match ch {
+        '\u{8}' => return handle_backspace(s),
+        '\r' => s.insert('\n'),
+        // NUL, bell, ESC: not document text.
+        '\0' | '\u{7}' | '\u{1b}' => return Effect::Nothing,
+        _ => s.insert(ch),
+    }
+    Effect::Changed
+}
+
+pub fn handle_delete(s: &mut AppState) -> Effect {
+    let at = s.caret_offset();
+    match s.document[at..].chars().next() {
+        Some(c) => {
+            s.document.replace_range(at..at + c.len_utf8(), "");
+            s.dirty = true;
+            Effect::Changed
+        }
+        None => Effect::Nothing, // caret at end of document
+    }
+}
+
+pub fn handle_backspace(s: &mut AppState) -> Effect {
+    if s.caret == 0 {
+        return Effect::Nothing;
+    }
+    let end = s.caret_offset();
+    let start = s.document[..end].char_indices().last().map_or(0, |(i, _)| i);
+    s.document.replace_range(start..end, "");
+    s.caret -= 1;
+    s.dirty = true;
+    Effect::Changed
+}
+
+/// Horizontal moves are pure index math; Up/Down return `None` so the floor
+/// can resolve them against the layout.
+pub fn handle_move(s: &mut AppState, move_: Move) -> Option<Effect> {
+    let at = s.caret_offset();
+    let doc = &s.document;
+    let target = match move_ {
+        Move::Left => {
+            if s.caret == 0 { 0 } else { s.caret - 1 }
+        }
+        Move::Right => {
+            if doc[at..].chars().next().is_some() { s.caret + 1 } else { s.caret }
+        }
+        Move::LineStart => {
+            let line_start = doc[..at].rfind('\n').map_or(0, |i| i + 1);
+            char_count(&doc[..line_start])
+        }
+        Move::LineEnd => {
+            let line_end = at + doc[at..].find('\n').unwrap_or(doc.len() - at);
+            char_count(&doc[..line_end])
+        }
+        Move::Up | Move::Down => return None,
+    };
+    s.caret = target;
+    Some(Effect::CaretMoved)
+}pub fn handle_resize(s: &mut AppState, width: i32, height: i32) -> Effect {
     s.width = width;
     s.height = height;
     // No repaint needed: CS_HREDRAW|CS_VREDRAW forces one.
@@ -181,6 +265,7 @@ mod tests {
     fn backspace_pops_last_char() {
         let mut s = state();
         s.document = "ab".into();
+        s.caret = 2;
         handle_char(&mut s, '\u{8}');
         assert_eq!(s.document, "a");
     }
@@ -240,6 +325,175 @@ mod tests {
             assert_eq!(Command::from_id(c.id()), Some(c));
         }
         assert_eq!(Command::from_id(999), None);
+    }
+
+    // ---- caret: editing at position ---------------------------------------
+
+    fn doc(text: &str, caret: usize) -> AppState {
+        AppState { document: text.into(), caret, ..Default::default() }
+    }
+
+    #[test]
+    fn typing_inserts_at_caret_and_advances() {
+        let mut s = doc("ac", 1);
+        assert_eq!(handle_char(&mut s, 'b'), Effect::Changed);
+        assert_eq!(s.document, "abc");
+        assert_eq!(s.caret, 2);
+    }
+
+    #[test]
+    fn typing_at_end_still_appends() {
+        let mut s = state();
+        handle_char(&mut s, 'a');
+        handle_char(&mut s, 'b');
+        assert_eq!(s.document, "ab");
+        assert_eq!(s.caret, 2);
+    }
+
+    #[test]
+    fn enter_inserts_newline_at_caret() {
+        let mut s = doc("ab", 1);
+        handle_char(&mut s, '\r');
+        assert_eq!(s.document, "a\nb");
+        assert_eq!(s.caret, 2);
+    }
+
+    #[test]
+    fn backspace_removes_char_before_caret() {
+        let mut s = doc("abc", 2);
+        assert_eq!(handle_backspace(&mut s), Effect::Changed);
+        assert_eq!(s.document, "ac");
+        assert_eq!(s.caret, 1);
+    }
+
+    #[test]
+    fn backspace_at_start_is_noop() {
+        let mut s = doc("abc", 0);
+        assert_eq!(handle_backspace(&mut s), Effect::Nothing);
+        assert_eq!(s.document, "abc");
+        assert_eq!(s.caret, 0);
+    }
+
+    #[test]
+    fn delete_removes_char_after_caret() {
+        let mut s = doc("abc", 1);
+        assert_eq!(handle_delete(&mut s), Effect::Changed);
+        assert_eq!(s.document, "ac");
+        assert_eq!(s.caret, 1);
+    }
+
+    #[test]
+    fn delete_at_end_is_noop() {
+        let mut s = doc("abc", 3);
+        assert_eq!(handle_delete(&mut s), Effect::Nothing);
+        assert_eq!(s.document, "abc");
+    }
+
+    #[test]
+    fn backspace_and_delete_handle_multibyte_chars() {
+        // e-acute is 2 bytes in UTF-8; the whole char must go, not half.
+        let mut s = doc("a\u{e9}b", 2);
+        handle_backspace(&mut s);
+        assert_eq!(s.document, "ab");
+        assert_eq!(s.caret, 1);
+
+        let mut s = doc("a\u{e9}b", 1);
+        handle_delete(&mut s);
+        assert_eq!(s.document, "ab");
+        assert_eq!(s.caret, 1);
+    }
+
+    #[test]
+    fn backspace_across_emoji_removes_whole_emoji() {
+        // 4 UTF-8 bytes, 2 UTF-16 units, 1 char.
+        let mut s = doc("a\u{1F600}b", 2);
+        handle_backspace(&mut s);
+        assert_eq!(s.document, "ab");
+        assert_eq!(s.caret, 1);
+    }
+
+    #[test]
+    fn moves_are_char_indexed() {
+        let mut s = doc("a\u{1F600}c", 0);
+        assert_eq!(handle_move(&mut s, Move::Right), Some(Effect::CaretMoved));
+        assert_eq!(s.caret, 1);
+        handle_move(&mut s, Move::Right);
+        assert_eq!(s.caret, 2); // one press per emoji, not per byte or unit
+
+        handle_move(&mut s, Move::Right);
+        assert_eq!(s.caret, 3); // end
+        handle_move(&mut s, Move::Right);
+        assert_eq!(s.caret, 3); // clamped at end
+
+        handle_move(&mut s, Move::Left);
+        assert_eq!(s.caret, 2);
+        handle_move(&mut s, Move::Left);
+        assert_eq!(s.caret, 1);
+    }
+
+    #[test]
+    fn move_left_at_start_clamps() {
+        let mut s = doc("abc", 1);
+        handle_move(&mut s, Move::Left);
+        handle_move(&mut s, Move::Left);
+        assert_eq!(s.caret, 0);
+        assert_eq!(handle_move(&mut s, Move::Left), Some(Effect::CaretMoved));
+        assert_eq!(s.caret, 0);
+    }
+
+    #[test]
+    fn home_and_end_work_per_logical_line() {
+        let mut s = doc("ab\ncd\nef", 5); // after the 'd'
+        handle_move(&mut s, Move::LineStart);
+        assert_eq!(s.caret, 3);
+        handle_move(&mut s, Move::LineEnd);
+        assert_eq!(s.caret, 5);
+
+        handle_move(&mut s, Move::LineStart);
+        handle_move(&mut s, Move::LineStart);
+        assert_eq!(s.caret, 3); // stays at this line's start
+
+        let mut s = doc("ab\ncd\nef", 8);
+        handle_move(&mut s, Move::LineStart);
+        assert_eq!(s.caret, 6); // last line's start
+        handle_move(&mut s, Move::LineEnd);
+        assert_eq!(s.caret, 8); // end of document
+
+        let mut s = doc("ab\ncd", 4);
+        handle_move(&mut s, Move::LineEnd);
+        assert_eq!(s.caret, 5);
+    }
+
+    #[test]
+    fn vertical_moves_defer_to_the_floor() {
+        let mut s = doc("ab\ncd", 2);
+        assert_eq!(handle_move(&mut s, Move::Up), None);
+        assert_eq!(handle_move(&mut s, Move::Down), None);
+        assert_eq!(s.caret, 2); // untouched; floor will set it
+    }
+
+    #[test]
+    fn set_caret_clamps_to_char_boundaries() {
+        let mut s = doc("abc", 0);
+        s.caret = 99;
+        s.clamp_caret();
+        assert_eq!(s.caret, 3);
+    }
+
+    #[test]
+    fn new_and_open_reset_caret() {
+        let mut s = doc("abc", 2);
+        handle_command(&mut s, Command::FileNew);
+        assert_eq!(s.caret, 0);
+    }
+
+    #[test]
+    fn byte_offset_never_lands_inside_a_char() {
+        let s = "a\u{1F600}c";
+        assert_eq!(byte_offset(s, 1), 1);
+        assert_eq!(byte_offset(s, 2), 5);
+        assert_eq!(byte_offset(s, 9), s.len()); // clamped
+        assert_eq!(char_count(s), 3);
     }
 
     #[test]

@@ -18,25 +18,31 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
+use windows_numerics::Vector2;
 // Not exported by the crate's feature graph; well-known value.
 const D2DERR_RECREATE_TARGET: HRESULT = HRESULT(0x8899000C_u32 as _);
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_MEASURING_MODE_NATURAL,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 pub const FONT_FAMILY: &str = "Consolas";
 pub const FONT_SIZE: f32 = 16.0;
+/// Left/top inset of the text layout within the client area, in DIPs.
+pub const MARGIN: f32 = 8.0;
+const CARET_WIDTH: f32 = 2.0;
+const PAPER: D2D1_COLOR_F = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
 
 pub struct D2dRenderer {
     factory: ID2D1Factory,
-    // For IDWriteTextLayout (hit-testing) in the caret work.
-    #[allow(dead_code)]
     dwrite: IDWriteFactory,
     text_format: IDWriteTextFormat,
     target: Option<Target>,
+    /// Layout from the last paint; hit-tests and caret placement use it.
+    layout: Option<IDWriteTextLayout>,
+    layout_size: (f32, f32),
 }
 
 // Brushes are created from the target and die with it.
@@ -65,7 +71,7 @@ impl D2dRenderer {
             )?
         };
 
-        Ok(Self { factory, dwrite, text_format, target: None })
+        Ok(Self { factory, dwrite, text_format, target: None, layout: None, layout_size: (0.0, 0.0) })
     }
 
     pub fn resize(&mut self, hwnd: HWND, width_px: i32, height_px: i32) -> Result<()> {
@@ -117,37 +123,43 @@ impl D2dRenderer {
         Ok(())
     }
 
-    pub fn paint(&mut self, hwnd: HWND, wide: &[u16]) -> Result<()> {
+    pub fn paint(&mut self, hwnd: HWND, wide: &[u16], caret: Option<u16>) -> Result<()> {
         let (dpi_x, dpi_y) = self.dpi();
-        let width_dip = self.client_px(hwnd)?.0 as f32 * 96.0 / dpi_x;
-        let height_dip = self.client_px(hwnd)?.1 as f32 * 96.0 / dpi_y;
+        let (cw, ch) = self.client_px(hwnd)?;
+        let width_dip = cw as f32 * 96.0 / dpi_x;
+        let height_dip = ch as f32 * 96.0 / dpi_y;
 
         // First paint can arrive before any WM_SIZE.
         if self.target.is_none() {
-            let (w, h) = self.client_px(hwnd)?;
-            self.create_target(hwnd, w, h)?;
+            self.create_target(hwnd, cw, ch)?;
         }
         let target = self.target.as_ref().expect("target exists");
 
-        unsafe { target.rt.BeginDraw() };
-        unsafe { target.rt.Clear(Some(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })) };
+        // Layout rebuilt every paint: correct and simple at notepad sizes.
+        let text_w = (width_dip - 2.0 * MARGIN).max(0.0);
+        let text_h = (height_dip - 2.0 * MARGIN).max(0.0);
+        self.layout = Some(unsafe {
+            self.dwrite.CreateTextLayout(wide, &self.text_format, text_w, text_h)?
+        });
+        self.layout_size = (text_w, text_h);
+        let layout = self.layout.as_ref().expect("layout just built");
 
-        if !wide.is_empty() {
-            let layout = D2D_RECT_F {
-                left: 8.0,
-                top: 8.0,
-                right: width_dip - 8.0,
-                bottom: height_dip - 8.0,
-            };
-            unsafe {
-                target.rt.DrawText(
-                    wide,
-                    &self.text_format,
-                    &layout,
-                    &target.ink,
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
+        unsafe { target.rt.BeginDraw() };
+        unsafe { target.rt.Clear(Some(&PAPER)) };
+
+        unsafe {
+            target.rt.DrawTextLayout(
+                Vector2 { x: MARGIN, y: MARGIN },
+                layout,
+                &target.ink,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+            );
+        }
+
+        // Caret: shown only when `caret` is Some (the window has focus).
+        if let Some(utf16_pos) = caret {
+            if let Some(rect) = self.caret_rect(utf16_pos) {
+                unsafe { target.rt.FillRectangle(&rect, &target.ink) };
             }
         }
 
@@ -158,13 +170,28 @@ impl D2dRenderer {
         // EndDraw flushes the frame and reports device loss.
         if let Err(e) = unsafe { target.rt.EndDraw(None, None) } {
             if e.code() == D2DERR_RECREATE_TARGET {
-                let (w, h) = self.client_px(hwnd)?;
-                self.recreate(hwnd, w, h)?;
-                return self.paint(hwnd, wide);
+                self.recreate(hwnd, cw, ch)?;
+                return self.paint(hwnd, wide, caret);
             }
             return Err(e);
         }
         Ok(())
+    }
+
+    /// Caret rectangle for a UTF-16 text position, in DIPs relative to the
+    /// client area. `None` when there is no layout to query.
+    pub fn caret_rect(&self, utf16_pos: u16) -> Option<D2D_RECT_F> {
+        let layout = self.layout.as_ref()?;
+        let (mut x, mut y) = (0.0f32, 0.0f32);
+        let mut m = DWRITE_HIT_TEST_METRICS::default();
+        // SAFETY: out-pointers to initialized locals; `layout` is live.
+        unsafe { layout.HitTestTextPosition(utf16_pos as u32, false, &mut x, &mut y, &mut m) }.ok()?;
+        Some(D2D_RECT_F {
+            left: MARGIN + x,
+            top: MARGIN + y,
+            right: MARGIN + x + CARET_WIDTH,
+            bottom: MARGIN + y + m.height,
+        })
     }
 
     fn dpi(&self) -> (f32, f32) {
