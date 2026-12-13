@@ -6,6 +6,10 @@
 // messages until WM_QUIT. Returning `rusty_notepad::Result` from `main`
 // makes any setup error print via `Debug` and set a nonzero exit code.
 
+// A Windows GUI app, not a console app: no terminal window beside it. Only
+// in release, so error output still has somewhere to go during development.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use rusty_notepad::win;
 
 fn main() -> rusty_notepad::Result<()> {
