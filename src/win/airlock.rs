@@ -197,6 +197,7 @@ fn wndproc_inner(
             let h = ((lparam.0 >> 16) & 0xFFFF) as u16 as i32;
             let b = unsafe { &mut *bundle_ptr };
             let _ = app::handle_resize(&mut b.state, w, h);
+            b.state.forget_caret(); // reflow moves the caret's line
             b.renderer.resize(hwnd, w, h)?;
             // Client height in DIPs, so the app can reason about the view.
             let (dpi_x, dpi_y) = b.renderer.dpi();
@@ -218,7 +219,7 @@ fn wndproc_inner(
             b.state.content_height = b.renderer.content_height();
             app::clamp_scroll(&mut b.state);
             if let Some((_, y, h)) = b.renderer.caret_geometry(utf16_pos(&b.state), b.state.scroll_y) {
-                app::reveal(&mut b.state, y, h);
+                app::sync_caret(&mut b.state, y, h);
             }
             let caret = if b.focused && b.caret_visible { Some(utf16_pos(&b.state)) } else { None };
             let scroll_y = b.state.scroll_y;

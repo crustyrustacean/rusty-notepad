@@ -21,6 +21,9 @@ pub struct AppState {
     pub view_width: f32,           // client width in DIPs
     pub content_height: f32,       // laid-out text height, measured by the floor
     pub padding: f32,              // blank band above the text and below the last line
+    /// Caret index seen at the last paint. The caret is revealed only when
+    /// this differs, so scrolling the view never pulls it back.
+    caret_at_last_paint: Option<usize>,
 }
 
 impl AppState {
@@ -283,6 +286,25 @@ pub fn vertical_moved(s: &mut AppState, from_x: f32, landed_y: f32, caret_h: f32
     }
     reveal(s, landed_y, caret_h);
     Effect::CaretMoved
+}
+
+/// Called at paint time with the caret's fresh geometry. Brings the caret
+/// into view if its index changed since the last paint (typing, arrows, a
+/// click); a view-only scroll leaves the index alone, so the view holds.
+pub fn sync_caret(s: &mut AppState, caret_y: f32, caret_h: f32) {
+    if s.caret_at_last_paint == Some(s.caret) {
+        return;
+    }
+    s.caret_at_last_paint = Some(s.caret);
+    reveal(s, caret_y, caret_h);
+}
+
+impl AppState {
+    /// Makes the next paint reveal the caret even if its index is unchanged,
+    /// as after a resize reflows the text.
+    pub fn forget_caret(&mut self) {
+        self.caret_at_last_paint = None;
+    }
 }
 
 /// Scrolls just enough to bring a caret at `caret_y` (client DIPs) fully
@@ -845,6 +867,88 @@ mod tests {
         clamp_scroll(&mut s);
         scroll_by(&mut s, 100.0);
         assert!((s.scroll_y - 6.0).abs() < 0.01, "{}", s.scroll_y);
+    }
+
+    // ---- reveal only follows the caret --------------------------------------
+
+    #[test]
+    fn wheel_scrolling_up_holds_after_typing_at_the_bottom() {
+        // Symptom: after typing to the end, every wheel notch up snapped
+        // back to the caret on the next frame.
+        let mut s = state();
+        s.view_height = 181.0;
+        s.padding = 8.0;
+        s.content_height = 505.83;
+        s.caret = 52;
+        s.scroll_y = 340.83; // typed to the end; the caret sits at the bottom edge
+        // Paint 1: the caret index is new, so it is synced (no scroll needed:
+        // it is already in view).
+        sync_caret(&mut s, 154.27, 18.73);
+        assert!((s.scroll_y - 340.83).abs() < 0.01);
+        // The user wheels up. Each paint sees the same caret index.
+        scroll_by(&mut s, -56.2);
+        let after_wheel = s.scroll_y;
+        sync_caret(&mut s, 210.47, 18.73); // caret now below the view, by choice
+        assert!((s.scroll_y - after_wheel).abs() < 0.01, "view snapped back: {}", s.scroll_y);
+        scroll_by(&mut s, -300.0);
+        let after_wheel = s.scroll_y;
+        sync_caret(&mut s, 510.0, 18.73);
+        assert!((s.scroll_y - after_wheel).abs() < 0.01, "view snapped back: {}", s.scroll_y);
+        assert_eq!(s.scroll_y, 0.0); // the 'a' is reachable again
+    }
+
+    #[test]
+    fn typing_after_scrolling_away_pulls_the_view_back_to_the_caret() {
+        let mut s = state();
+        s.view_height = 181.0;
+        s.padding = 8.0;
+        s.content_height = 505.83;
+        s.caret = 52;
+        s.scroll_y = 0.0; // scrolled to the top; caret still at the end
+        sync_caret(&mut s, 495.09, 18.73);
+        assert!((s.scroll_y - 340.83).abs() < 0.01, "{}", s.scroll_y);
+    }
+
+    #[test]
+    fn a_changed_caret_index_is_revealed_even_if_the_scroll_did_not_move() {
+        // Left/Right within the visible area: index changes, scroll doesn't.
+        let mut s = state();
+        s.view_height = 181.0;
+        s.padding = 8.0;
+        s.content_height = 505.83;
+        s.caret = 10;
+        s.scroll_y = 100.0;
+        sync_caret(&mut s, 60.0, 18.73);
+        let first = s.scroll_y;
+        s.caret = 11;
+        sync_caret(&mut s, 60.0, 18.73);
+        assert_eq!(s.scroll_y, first); // nothing to reveal
+        // ...but the very next index change off-screen is still honoured.
+        s.caret = 52;
+        sync_caret(&mut s, 600.0, 18.73);
+        assert!(s.scroll_y > first);
+    }
+
+    #[test]
+    fn resize_reveals_the_caret_without_an_index_change() {
+        // Reflow can move the caret's line off-screen though its index is the
+        // same; the airlock clears the remembered index on WM_SIZE.
+        let mut s = state();
+        s.view_height = 181.0;
+        s.padding = 8.0;
+        s.content_height = 505.83;
+        s.caret = 52;
+        s.scroll_y = 0.0;
+        sync_caret(&mut s, 495.09, 18.73);
+        assert!(s.scroll_y > 0.0);
+        s.scroll_y = 0.0;
+        s.view_height = 400.0; // taller window; reflow puts the caret here:
+        sync_caret(&mut s, 300.0, 18.73); // same index: ignored without the reset
+        assert_eq!(s.scroll_y, 0.0);
+        // A resize that reflows the caret BELOW the view must reveal it.
+        s.forget_caret();
+        sync_caret(&mut s, 450.0, 18.73); // bottom 468.73 > 400 - 8
+        assert!((s.scroll_y - (468.73 - 392.0)).abs() < 0.01, "{}", s.scroll_y);
     }
 
     #[test]
