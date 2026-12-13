@@ -661,7 +661,6 @@ mod tests {
     #[test]
     fn utf16_round_trips_through_char_index() {
         let text = "ab\u{1F600}cd\u{e9}";
-        let s = doc(text, 0);
         for n in 0..=char_count(text) {
             let units = text[..byte_offset(text, n)].encode_utf16().count();
             let mut t = doc(text, 0);

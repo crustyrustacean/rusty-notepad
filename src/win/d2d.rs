@@ -18,14 +18,15 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
-use windows_numerics::Vector2;
-// Not exported by the crate's feature graph; well-known value.
-const D2DERR_RECREATE_TARGET: HRESULT = HRESULT(0x8899000C_u32 as _);
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS, DWRITE_TEXT_METRICS,
 };
+use windows_numerics::Vector2;
+
+// Not exported by the crate's feature graph; well-known value.
+const D2DERR_RECREATE_TARGET: HRESULT = HRESULT(0x8899_000C_u32 as i32); // high bit = failure
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 pub const FONT_FAMILY: &str = "Consolas";
@@ -79,13 +80,10 @@ impl D2dRenderer {
             return Ok(()); // minimized
         }
         match &self.target {
-            Some(t) => {
-                // SAFETY: pixel size straight from WM_SIZE.
-                unsafe {
-                    t.rt.Resize(&D2D_SIZE_U { width: width_px as u32, height: height_px as u32 })?
-                };
-                Ok(())
-            }
+            // SAFETY: pixel size straight from WM_SIZE.
+            Some(t) => unsafe {
+                t.rt.Resize(&D2D_SIZE_U { width: width_px as u32, height: height_px as u32 })
+            },
             None => self.create_target(hwnd, width_px, height_px),
         }
     }
@@ -125,7 +123,7 @@ impl D2dRenderer {
 
     pub fn paint(&mut self, hwnd: HWND, wide: &[u16], caret: Option<u32>, scroll_y: f32) -> Result<()> {
         let (dpi_x, dpi_y) = self.dpi();
-        let (cw, ch) = self.client_px(hwnd)?;
+        let (cw, ch) = client_px(hwnd)?;
         let width_dip = cw as f32 * 96.0 / dpi_x;
         let height_dip = ch as f32 * 96.0 / dpi_y;
 
@@ -157,10 +155,8 @@ impl D2dRenderer {
         }
 
         // Caret: shown only when `caret` is Some (the window has focus).
-        if let Some(utf16_pos) = caret {
-            if let Some(rect) = self.caret_rect(utf16_pos, scroll_y) {
-                unsafe { target.rt.FillRectangle(&rect, &target.ink) };
-            }
+        if let Some(rect) = caret.and_then(|pos| self.caret_rect(pos, scroll_y)) {
+            unsafe { target.rt.FillRectangle(&rect, &target.ink) };
         }
 
         // Unlike GDI BeginPaint/EndPaint, D2D's BeginDraw/EndDraw do NOT
@@ -222,20 +218,12 @@ impl D2dRenderer {
 
     /// Height of one line of text in DIPs (0 when there is no layout).
     pub fn line_height(&self) -> f32 {
-        self.layout.as_ref().map_or(0.0, |l| {
-            let mut m = DWRITE_TEXT_METRICS::default();
-            // SAFETY: out-pointer to an initialized local; `l` is live.
-            unsafe { l.GetMetrics(&mut m) }.map(|_| m.height / m.lineCount.max(1) as f32).unwrap_or(0.0)
-        })
+        self.text_metrics().map_or(0.0, |m| m.height / m.lineCount.max(1) as f32)
     }
 
     /// Height of the laid-out text in DIPs (0 when there is no layout).
     pub fn content_height(&self) -> f32 {
-        self.layout.as_ref().map_or(0.0, |l| {
-            let mut m = DWRITE_TEXT_METRICS::default();
-            // SAFETY: out-pointer to an initialized local; `l` is live.
-            unsafe { l.GetMetrics(&mut m) }.map(|_| m.height).unwrap_or(0.0)
-        })
+        self.text_metrics().map_or(0.0, |m| m.height)
     }
 
     fn hit_test_scrolled(&self, x: f32, y: f32, scroll_y: f32) -> Option<u32> {
@@ -261,9 +249,19 @@ impl D2dRenderer {
         (x, y)
     }
 
-    fn client_px(&self, hwnd: HWND) -> Result<(i32, i32)> {
-        let mut rc = RECT::default();
-        unsafe { GetClientRect(hwnd, &mut rc)? };
-        Ok((rc.right - rc.left, rc.bottom - rc.top))
+    /// Overall metrics of the current layout, or `None` without one.
+    fn text_metrics(&self) -> Option<DWRITE_TEXT_METRICS> {
+        let layout = self.layout.as_ref()?;
+        let mut m = DWRITE_TEXT_METRICS::default();
+        // SAFETY: out-pointer to an initialized local; `layout` is live.
+        unsafe { layout.GetMetrics(&mut m) }.ok()?;
+        Some(m)
     }
+}
+
+/// Client-area size in physical pixels.
+fn client_px(hwnd: HWND) -> Result<(i32, i32)> {
+    let mut rc = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut rc)? };
+    Ok((rc.right - rc.left, rc.bottom - rc.top))
 }

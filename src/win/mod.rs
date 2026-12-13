@@ -16,6 +16,15 @@ use windows::Win32::{
 
 use crate::app;
 
+/// Creates the window, installs the menu, and pumps messages until WM_QUIT.
+///
+/// # Errors
+///
+/// The window or the menu could not be created.
+///
+/// # Panics
+///
+/// The Direct2D or DirectWrite factory could not be created (no GPU stack).
 pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
     let hinstance = unsafe { GetModuleHandleW(None)? };
 

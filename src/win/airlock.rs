@@ -61,12 +61,10 @@ pub(super) unsafe extern "system" fn wndproc(
     let bundle_ptr = unsafe { bundle(hwnd) };
 
     // WM_NCDESTROY is the last message: free, then blind the slot.
-    if msg == WM_NCDESTROY {
-        if !bundle_ptr.is_null() {
-            // SAFETY: one Box::into_raw in run(), never freed elsewhere.
-            drop(unsafe { Box::from_raw(bundle_ptr) });
-            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
-        }
+    if msg == WM_NCDESTROY && !bundle_ptr.is_null() {
+        // SAFETY: one Box::into_raw in run(), never freed elsewhere.
+        drop(unsafe { Box::from_raw(bundle_ptr) });
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
     }
 
     match wndproc_inner(hwnd, msg, wparam, lparam, bundle_ptr) {
@@ -99,7 +97,7 @@ fn wndproc_inner(
                     b.caret_visible = true;
                     (app::handle_command(&mut b.state, command), b.state.title())
                 };
-                execute(hwnd, effect, &title)?;
+                execute(hwnd, effect, &title);
             }
             Ok(LRESULT(0))
         }
@@ -111,7 +109,7 @@ fn wndproc_inner(
                 b.caret_visible = true;
                 (app::handle_code_unit(&mut b.state, unit), b.state.title())
             };
-            execute(hwnd, effect, &title)?;
+            execute(hwnd, effect, &title);
             Ok(LRESULT(0))
         }
 
@@ -135,7 +133,7 @@ fn wndproc_inner(
                 let title = if effect == Effect::Changed { b.state.title() } else { String::new() };
                 (effect, title)
             };
-            execute(hwnd, effect, &title)?;
+            execute(hwnd, effect, &title);
             Ok(LRESULT(0))
         }
 
@@ -157,7 +155,7 @@ fn wndproc_inner(
         }
 
         WM_TIMER => {
-            if wparam.0 as usize == CARET_TIMER_ID {
+            if wparam.0 == CARET_TIMER_ID {
                 let b = unsafe { &mut *bundle_ptr };
                 b.caret_visible = !b.caret_visible;
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
@@ -189,7 +187,7 @@ fn wndproc_inner(
             // Three lines per notch at the current line height.
             let step = -(delta as f32) / 120.0 * 3.0 * b.renderer.line_height();
             let effect = app::scroll_by(&mut b.state, step);
-            execute(hwnd, effect, "")?;
+            execute(hwnd, effect, "");
             Ok(LRESULT(0))
         }
 
@@ -254,7 +252,7 @@ fn move_vertical(b: &mut WindowBundle, up: bool) -> Effect {
     app::vertical_moved(&mut b.state, goal_x, landed_y, landed_h)
 }
 
-fn execute(hwnd: HWND, effect: Effect, title: &str) -> Result<()> {
+fn execute(hwnd: HWND, effect: Effect, title: &str) {
     match effect {
         Effect::Changed => {
             let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(title)) };
@@ -290,5 +288,4 @@ fn execute(hwnd: HWND, effect: Effect, title: &str) -> Result<()> {
         }
         Effect::Quit => unsafe { PostQuitMessage(0) },
     }
-    Ok(())
 }
