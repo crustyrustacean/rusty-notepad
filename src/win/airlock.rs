@@ -9,13 +9,14 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     Graphics::Gdi::InvalidateRect,
     UI::Input::KeyboardAndMouse::{
-        SetFocus, VK_DELETE, VK_END, VK_HOME, VK_LEFT, VK_RIGHT,
+        SetFocus, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_UP,
     },
     UI::WindowsAndMessaging::{
         CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, KillTimer, MB_ICONWARNING,
         MB_OK, MB_YESNO, MessageBoxW, PostQuitMessage, SetTimer, SetWindowLongPtrW,
         SetWindowTextW, WM_CHAR, WM_COMMAND, WM_DESTROY, WM_KILLFOCUS, WM_KEYDOWN, WM_LBUTTONDOWN,
-        WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER, IDYES,
+        WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER,
+        IDYES,
     },
 };
 use windows::core::{HSTRING, Result, w};
@@ -125,7 +126,8 @@ fn wndproc_inner(
                     k if k == VK_RIGHT.0 => app::handle_move(&mut b.state, Move::Right),
                     k if k == VK_HOME.0 => app::handle_move(&mut b.state, Move::LineStart),
                     k if k == VK_END.0 => app::handle_move(&mut b.state, Move::LineEnd),
-                    // Up/Down need line geometry: resolved by the floor in slice 3.
+                    k if k == VK_UP.0 => Some(move_vertical(b, true)),
+                    k if k == VK_DOWN.0 => Some(move_vertical(b, false)),
                     _ => None,
                 };
                 let effect = effect.unwrap_or(Effect::Nothing);
@@ -172,11 +174,22 @@ fn wndproc_inner(
             let (dpi_x, dpi_y) = b.renderer.dpi();
             let x = px as f32 * 96.0 / dpi_x;
             let y = py as f32 * 96.0 / dpi_y;
-            if let Some(utf16) = b.renderer.hit_test(x, y) {
+            if let Some(utf16) = b.renderer.hit_test(x, y, b.state.scroll_y) {
                 b.state.set_caret_utf16(utf16 as usize);
+                b.state.goal_x = None;
                 b.caret_visible = true;
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
+            Ok(LRESULT(0))
+        }
+
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16; // 120 per notch
+            let b = unsafe { &mut *bundle_ptr };
+            // Three lines per notch at the current line height.
+            let step = -(delta as f32) / 120.0 * 3.0 * b.renderer.line_height();
+            let effect = app::scroll_by(&mut b.state, step);
+            execute(hwnd, effect, "")?;
             Ok(LRESULT(0))
         }
 
@@ -186,6 +199,11 @@ fn wndproc_inner(
             let b = unsafe { &mut *bundle_ptr };
             let _ = app::handle_resize(&mut b.state, w, h);
             b.renderer.resize(hwnd, w, h)?;
+            // Client height in DIPs, so the app can reason about the view.
+            let (dpi_x, dpi_y) = b.renderer.dpi();
+            b.state.view_height = h as f32 * 96.0 / dpi_y;
+            b.state.view_width = w as f32 * 96.0 / dpi_x;
+            app::clamp_scroll(&mut b.state);
             Ok(LRESULT(0))
         }
 
@@ -193,12 +211,13 @@ fn wndproc_inner(
             // Owned copy: no state borrow is live inside the renderer.
             let b = unsafe { &mut *bundle_ptr };
             let wide = b.state.document_utf16();
-            let caret = if b.focused && b.caret_visible {
-                Some(utf16_pos(&b.state))
-            } else {
-                None
-            };
-            b.renderer.paint(hwnd, &wide, caret)?;
+            let caret = if b.focused && b.caret_visible { Some(utf16_pos(&b.state)) } else { None };
+            let scroll_y = b.state.scroll_y;
+            b.renderer.paint(hwnd, &wide, caret, scroll_y)?;
+            // The layout now exists: feed its measurements back to the app.
+            let b = unsafe { &mut *bundle_ptr };
+            b.state.content_height = b.renderer.content_height();
+            app::clamp_scroll(&mut b.state);
             Ok(LRESULT(0))
         }
 
@@ -214,8 +233,25 @@ fn wndproc_inner(
 }
 
 /// UTF-16 text position of the caret, in DirectWrite's units.
-fn utf16_pos(s: &AppState) -> u16 {
-    s.document[..s.caret_offset()].encode_utf16().count() as u16
+fn utf16_pos(s: &AppState) -> u32 {
+    s.document[..s.caret_offset()].encode_utf16().count() as u32
+}
+
+/// Up/Down: the floor measures, the app decides where to aim, the floor
+/// hit-tests, the app records the landing and reveals the caret.
+fn move_vertical(b: &mut WindowBundle, up: bool) -> Effect {
+    let scroll_y = b.state.scroll_y;
+    let from = utf16_pos(&b.state);
+    let Some((from_x, _, _)) = b.renderer.caret_geometry(from, scroll_y) else {
+        return Effect::Nothing;
+    };
+    let goal_x = b.state.goal_x.unwrap_or(from_x);
+    let Some((landed, landed_y, landed_h)) = b.renderer.line_step(from, up, goal_x, scroll_y)
+    else {
+        return Effect::Nothing;
+    };
+    b.state.set_caret_utf16(landed as usize);
+    app::vertical_moved(&mut b.state, goal_x, landed_y, landed_h)
 }
 
 fn execute(hwnd: HWND, effect: Effect, title: &str) -> Result<()> {

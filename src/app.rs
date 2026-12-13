@@ -14,6 +14,12 @@ pub struct AppState {
     pub height: i32,
     pub caret: usize,              // char index into `document`; always <= char count
     pub pending_surrogate: Option<u16>, // high half of a split UTF-16 character
+    // View state, all in DIPs (1/96 inch). The floor measures; the app decides.
+    pub goal_x: Option<f32>,       // x the caret aims for on Up/Down
+    pub scroll_y: f32,             // text scrolled off the top; >= 0
+    pub view_height: f32,          // client height in DIPs; 0 until the first WM_SIZE
+    pub view_width: f32,           // client width in DIPs
+    pub content_height: f32,       // laid-out text height, measured by the floor
 }
 
 impl AppState {
@@ -266,6 +272,47 @@ pub fn handle_backspace(s: &mut AppState) -> Effect {
     Effect::Changed
 }
 
+/// Applies a vertical move the floor has resolved. `from_x` is where the
+/// caret started this run of vertical moves and `landed_x`/`landed_y` where
+/// it is now, in client DIPs. The goal column is captured once, on the first
+/// move, so later moves keep aiming at it across shorter lines.
+pub fn vertical_moved(s: &mut AppState, from_x: f32, landed_y: f32, caret_h: f32) -> Effect {
+    if s.goal_x.is_none() {
+        s.goal_x = Some(from_x);
+    }
+    reveal(s, landed_y, caret_h);
+    Effect::CaretMoved
+}
+
+/// Scrolls just enough to bring a caret at `caret_y` (client DIPs) fully
+/// into view. Does nothing while the view size is still unknown.
+pub fn reveal(s: &mut AppState, caret_y: f32, caret_h: f32) {
+    if s.view_height <= 0.0 {
+        return;
+    }
+    let bottom = caret_y + caret_h;
+    if caret_y < 0.0 {
+        s.scroll_y += caret_y;
+    } else if bottom > s.view_height {
+        s.scroll_y += bottom - s.view_height;
+    }
+    clamp_scroll(s);
+}
+
+/// Keeps the scroll offset non-negative and within the document.
+pub fn clamp_scroll(s: &mut AppState) {
+    let max = (s.content_height - s.view_height).max(0.0);
+    s.scroll_y = s.scroll_y.clamp(0.0, max);
+}
+
+/// Scrolls by `delta` DIPs (mouse wheel). The caret does not move.
+pub fn scroll_by(s: &mut AppState, delta: f32) -> Effect {
+    let before = s.scroll_y;
+    s.scroll_y += delta;
+    clamp_scroll(s);
+    if (s.scroll_y - before).abs() > f32::EPSILON { Effect::CaretMoved } else { Effect::Nothing }
+}
+
 /// Horizontal moves are pure index math; Up/Down return `None` so the floor
 /// can resolve them against the layout.
 pub fn handle_move(s: &mut AppState, move_: Move) -> Option<Effect> {
@@ -289,8 +336,11 @@ pub fn handle_move(s: &mut AppState, move_: Move) -> Option<Effect> {
         Move::Up | Move::Down => return None,
     };
     s.caret = target;
+    s.goal_x = None; // a horizontal move re-anchors the goal column
     Some(Effect::CaretMoved)
-}pub fn handle_resize(s: &mut AppState, width: i32, height: i32) -> Effect {
+}
+
+pub fn handle_resize(s: &mut AppState, width: i32, height: i32) -> Effect {
     s.width = width;
     s.height = height;
     // No repaint needed: CS_HREDRAW|CS_VREDRAW forces one.
@@ -627,6 +677,120 @@ mod tests {
         assert_eq!(byte_offset(s, 2), 5);
         assert_eq!(byte_offset(s, 9), s.len()); // clamped
         assert_eq!(char_count(s), 3);
+    }
+
+    // ---- Up/Down goal column and scroll -------------------------------------
+
+    #[test]
+    fn horizontal_moves_reset_the_goal_column() {
+        let mut s = doc("abc", 0);
+        s.goal_x = Some(42.0);
+        handle_move(&mut s, Move::Right);
+        assert_eq!(s.goal_x, None);
+        s.goal_x = Some(42.0);
+        handle_move(&mut s, Move::LineStart);
+        assert_eq!(s.goal_x, None);
+    }
+
+    #[test]
+    fn first_vertical_move_adopts_the_caret_x_as_the_goal() {
+        let mut s = doc("abc", 0);
+        assert_eq!(vertical_moved(&mut s, 34.0, 20.0, 18.0), Effect::CaretMoved);
+        assert_eq!(s.goal_x, Some(34.0)); // the START x, not where it landed
+    }
+
+    #[test]
+    fn goal_column_survives_landing_on_a_shorter_line() {
+        let mut s = doc("abcdef\nab\nabcdef", 3);
+        s.goal_x = Some(34.0); // aiming at column 3
+        // Up from the middle line landed at its end (x ~ 2 chars); the goal
+        // must stay 34 so the next Up aims at column 3 again.
+        vertical_moved(&mut s, 34.0, 20.0, 18.0);
+        assert_eq!(s.goal_x, Some(34.0));
+    }
+
+    #[test]
+    fn reveal_scrolls_down_when_caret_passes_the_bottom() {
+        let mut s = state();
+        s.view_height = 100.0;
+        s.content_height = 500.0;
+        s.scroll_y = 50.0;
+        // caret at y=95, 18 tall: bottom 113 > 100
+        reveal(&mut s, 95.0, 18.0);
+        assert_eq!(s.scroll_y, 63.0);
+    }
+
+    #[test]
+    fn reveal_scrolls_up_when_caret_passes_the_top() {
+        let mut s = state();
+        s.view_height = 100.0;
+        s.content_height = 500.0;
+        s.scroll_y = 50.0;
+        reveal(&mut s, -7.0, 18.0); // 7 DIPs above the top edge
+        assert_eq!(s.scroll_y, 43.0);
+    }
+
+    #[test]
+    fn reveal_does_nothing_when_caret_is_visible() {
+        let mut s = state();
+        s.view_height = 100.0;
+        s.content_height = 500.0;
+        s.scroll_y = 50.0;
+        reveal(&mut s, 10.0, 18.0);
+        assert_eq!(s.scroll_y, 50.0);
+    }
+
+    #[test]
+    fn reveal_is_a_noop_before_the_view_size_is_known() {
+        let mut s = state(); // view_height == 0
+        reveal(&mut s, -100.0, 18.0);
+        assert_eq!(s.scroll_y, 0.0);
+    }
+
+    #[test]
+    fn scroll_never_goes_negative_or_past_the_content() {
+        let mut s = state();
+        s.view_height = 100.0;
+        s.content_height = 500.0;
+        reveal(&mut s, -1000.0, 18.0);
+        assert_eq!(s.scroll_y, 0.0);
+        reveal(&mut s, 1000.0, 18.0);
+        assert_eq!(s.scroll_y, 400.0);
+    }
+
+    #[test]
+    fn short_document_never_scrolls() {
+        let mut s = state();
+        s.view_height = 500.0;
+        s.content_height = 100.0;
+        s.scroll_y = 200.0;
+        clamp_scroll(&mut s);
+        assert_eq!(s.scroll_y, 0.0);
+    }
+
+    #[test]
+    fn wheel_scrolls_and_reports_whether_it_moved() {
+        let mut s = state();
+        s.view_height = 100.0;
+        s.content_height = 500.0;
+        assert_eq!(scroll_by(&mut s, 30.0), Effect::CaretMoved);
+        assert_eq!(s.scroll_y, 30.0);
+        assert_eq!(scroll_by(&mut s, 1000.0), Effect::CaretMoved);
+        assert_eq!(s.scroll_y, 400.0);
+        assert_eq!(scroll_by(&mut s, 10.0), Effect::Nothing); // already at the end
+        assert_eq!(scroll_by(&mut s, -30.0), Effect::CaretMoved);
+        assert_eq!(s.scroll_y, 370.0);
+    }
+
+    #[test]
+    fn document_shrinking_clamps_the_scroll() {
+        let mut s = state();
+        s.view_height = 100.0;
+        s.content_height = 500.0;
+        scroll_by(&mut s, 400.0);
+        s.content_height = 150.0; // text deleted
+        clamp_scroll(&mut s);
+        assert_eq!(s.scroll_y, 50.0);
     }
 
     #[test]

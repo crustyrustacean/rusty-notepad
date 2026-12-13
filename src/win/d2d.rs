@@ -24,7 +24,7 @@ const D2DERR_RECREATE_TARGET: HRESULT = HRESULT(0x8899000C_u32 as _);
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS, DWRITE_TEXT_METRICS,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
@@ -123,7 +123,7 @@ impl D2dRenderer {
         Ok(())
     }
 
-    pub fn paint(&mut self, hwnd: HWND, wide: &[u16], caret: Option<u16>) -> Result<()> {
+    pub fn paint(&mut self, hwnd: HWND, wide: &[u16], caret: Option<u32>, scroll_y: f32) -> Result<()> {
         let (dpi_x, dpi_y) = self.dpi();
         let (cw, ch) = self.client_px(hwnd)?;
         let width_dip = cw as f32 * 96.0 / dpi_x;
@@ -149,7 +149,7 @@ impl D2dRenderer {
 
         unsafe {
             target.rt.DrawTextLayout(
-                Vector2 { x: MARGIN, y: MARGIN },
+                Vector2 { x: MARGIN, y: MARGIN - scroll_y },
                 layout,
                 &target.ink,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -158,7 +158,7 @@ impl D2dRenderer {
 
         // Caret: shown only when `caret` is Some (the window has focus).
         if let Some(utf16_pos) = caret {
-            if let Some(rect) = self.caret_rect(utf16_pos) {
+            if let Some(rect) = self.caret_rect(utf16_pos, scroll_y) {
                 unsafe { target.rt.FillRectangle(&rect, &target.ink) };
             }
         }
@@ -171,43 +171,84 @@ impl D2dRenderer {
         if let Err(e) = unsafe { target.rt.EndDraw(None, None) } {
             if e.code() == D2DERR_RECREATE_TARGET {
                 self.recreate(hwnd, cw, ch)?;
-                return self.paint(hwnd, wide, caret);
+                return self.paint(hwnd, wide, caret, scroll_y);
             }
             return Err(e);
         }
         Ok(())
     }
 
-    /// Caret rectangle for a UTF-16 text position, in DIPs relative to the
-    /// client area. `None` when there is no layout to query.
-    pub fn caret_rect(&self, utf16_pos: u16) -> Option<D2D_RECT_F> {
+    /// Caret rectangle for a UTF-16 text position, in client-area DIPs.
+    pub fn caret_rect(&self, utf16_pos: u32, scroll_y: f32) -> Option<D2D_RECT_F> {
+        let (x, y, h) = self.caret_geometry(utf16_pos, scroll_y)?;
+        Some(D2D_RECT_F { left: x, top: y, right: x + CARET_WIDTH, bottom: y + h })
+    }
+
+    /// UTF-16 text position for a client-area point in DIPs: click-to-place.
+    pub fn hit_test(&self, x: f32, y: f32, scroll_y: f32) -> Option<u32> {
+        self.hit_test_scrolled(x, y, scroll_y)
+    }
+
+    /// Vertical caret move: one visual line up or down from `from`, aiming at
+    /// `goal_x` (a client-area x in DIPs). Returns the new text position and
+    /// the y and height of its line. `None` when there is no line in that
+    /// direction.
+    pub fn line_step(
+        &self,
+        from: u32,
+        up: bool,
+        goal_x: f32,
+        scroll_y: f32,
+    ) -> Option<(u32, f32, f32)> {
+        let (_, y, h) = self.caret_geometry(from, scroll_y)?;
+        // Aim half a line beyond the current one: lands in the adjacent line
+        // whatever its height, and nowhere else.
+        let target_y = if up { y - h / 2.0 } else { y + h * 1.5 };
+        let pos = self.hit_test_scrolled(goal_x, target_y, scroll_y)?;
+        let (_, y, h) = self.caret_geometry(pos, scroll_y)?;
+        Some((pos, y, h))
+    }
+
+    /// Caret geometry for a text position: (x, y, line height) in client DIPs.
+    pub fn caret_geometry(&self, utf16_pos: u32, scroll_y: f32) -> Option<(f32, f32, f32)> {
         let layout = self.layout.as_ref()?;
         let (mut x, mut y) = (0.0f32, 0.0f32);
         let mut m = DWRITE_HIT_TEST_METRICS::default();
         // SAFETY: out-pointers to initialized locals; `layout` is live.
-        unsafe { layout.HitTestTextPosition(utf16_pos as u32, false, &mut x, &mut y, &mut m) }.ok()?;
-        Some(D2D_RECT_F {
-            left: MARGIN + x,
-            top: MARGIN + y,
-            right: MARGIN + x + CARET_WIDTH,
-            bottom: MARGIN + y + m.height,
+        unsafe { layout.HitTestTextPosition(utf16_pos, false, &mut x, &mut y, &mut m) }.ok()?;
+        Some((MARGIN + x, MARGIN + y - scroll_y, m.height))
+    }
+
+
+    /// Height of one line of text in DIPs (0 when there is no layout).
+    pub fn line_height(&self) -> f32 {
+        self.layout.as_ref().map_or(0.0, |l| {
+            let mut m = DWRITE_TEXT_METRICS::default();
+            // SAFETY: out-pointer to an initialized local; `l` is live.
+            unsafe { l.GetMetrics(&mut m) }.map(|_| m.height / m.lineCount.max(1) as f32).unwrap_or(0.0)
         })
     }
 
-    /// UTF-16 text position for a client-area point in DIPs: click-to-place.
-    /// `None` when there is no layout to query.
-    pub fn hit_test(&self, x: f32, y: f32) -> Option<u32> {
+    /// Height of the laid-out text in DIPs (0 when there is no layout).
+    pub fn content_height(&self) -> f32 {
+        self.layout.as_ref().map_or(0.0, |l| {
+            let mut m = DWRITE_TEXT_METRICS::default();
+            // SAFETY: out-pointer to an initialized local; `l` is live.
+            unsafe { l.GetMetrics(&mut m) }.map(|_| m.height).unwrap_or(0.0)
+        })
+    }
+
+    fn hit_test_scrolled(&self, x: f32, y: f32, scroll_y: f32) -> Option<u32> {
         let layout = self.layout.as_ref()?;
         let mut trailing = windows::core::BOOL::default();
         let mut inside = windows::core::BOOL::default();
         let mut m = DWRITE_HIT_TEST_METRICS::default();
         // SAFETY: out-pointers to initialized locals; `layout` is live.
-        unsafe { layout.HitTestPoint(x - MARGIN, y - MARGIN, &mut trailing, &mut inside, &mut m) }
+        unsafe { layout.HitTestPoint(x - MARGIN, y - MARGIN + scroll_y, &mut trailing, &mut inside, &mut m) }
             .ok()?;
         // Trailing means the point was past the middle of the hit character:
         // the caret belongs after it.
-        let pos = m.textPosition + if trailing.as_bool() { m.length } else { 0 };
-        Some(pos)
+        Some(m.textPosition + if trailing.as_bool() { m.length } else { 0 })
     }
 
     pub fn dpi(&self) -> (f32, f32) {
