@@ -208,11 +208,11 @@ impl D2dRenderer {
         }
         let (origin_x, origin_y) = (MARGIN, MARGIN - scroll_y);
         let mut needed = 0u32;
+        // Sizing call. With no buffer this always returns E_INSUFFICIENT_BUFFER
+        // and writes the count needed, so the Result is not checked here.
         // SAFETY: out-pointer to an initialized local; `layout` is live.
-        // First call with no buffer: reports how many rects there are.
-        if unsafe { layout.HitTestTextRange(from, len, origin_x, origin_y, None, &mut needed) }
-            .is_err()
-        {
+        let _ = unsafe { layout.HitTestTextRange(from, len, origin_x, origin_y, None, &mut needed) };
+        if needed == 0 {
             return Vec::new();
         }
         let mut metrics = vec![DWRITE_HIT_TEST_METRICS::default(); needed as usize];
@@ -327,4 +327,44 @@ fn client_px(hwnd: HWND) -> Result<(i32, i32)> {
     let mut rc = RECT::default();
     unsafe { GetClientRect(hwnd, &mut rc)? };
     Ok((rc.right - rc.left, rc.bottom - rc.top))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A selection must produce at least one rectangle. The sizing call to
+    /// HitTestTextRange returns E_INSUFFICIENT_BUFFER by design; treating
+    /// that as an error made every selection invisible.
+    #[test]
+    fn a_selection_has_rectangles() {
+        let mut r = D2dRenderer::new().expect("D2D and DWrite factories");
+        let wide: Vec<u16> = "hello".encode_utf16().collect();
+        // A layout needs no target or window.
+        r.layout = Some(
+            unsafe { r.dwrite.CreateTextLayout(&wide, &r.text_format, 300.0, 300.0) }
+                .expect("text layout"),
+        );
+        let rects = r.selection_rects(1, 3, 0.0);
+        assert_eq!(rects.len(), 1, "one line, one rect: {rects:?}");
+        let rect = rects[0];
+        assert!((rect.right - rect.left - 3.0 * 8.80).abs() < 0.05, "three columns wide: {rect:?}");
+        assert!(rect.top >= MARGIN);
+        assert!(r.selection_rects(1, 0, 0.0).is_empty(), "an empty range selects nothing");
+    }
+
+    /// A selection that runs past a wrap covers a rectangle on each line.
+    #[test]
+    fn a_wrapped_selection_has_a_rectangle_per_line() {
+        let mut r = D2dRenderer::new().expect("D2D and DWrite factories");
+        let wide: Vec<u16> = "the quick brown fox jumps".encode_utf16().collect();
+        // 20 columns of 8.80 DIPs: 25 chars must wrap.
+        r.layout = Some(
+            unsafe { r.dwrite.CreateTextLayout(&wide, &r.text_format, 20.0 * 8.80, 300.0) }
+                .expect("text layout"),
+        );
+        let rects = r.selection_rects(0, 25, 0.0);
+        assert_eq!(rects.len(), 2, "{rects:?}");
+        assert!(rects[1].top > rects[0].top, "second rect is on the next line: {rects:?}");
+    }
 }
