@@ -97,7 +97,7 @@ fn wndproc_inner(
                 let (effect, title) = {
                     let b = unsafe { &mut *bundle_ptr };
                     b.caret_visible = true;
-                    (app::handle_command(&mut b.state, command), b.state.title())
+                    dispatch_command(hwnd, b, command)
                 };
                 execute(hwnd, effect, &title);
             }
@@ -281,6 +281,22 @@ fn move_vertical(b: &mut WindowBundle, up: bool, extend: bool) -> Effect {
     b.state.set_caret_utf16(landed as usize, extend);
     app::vertical_moved(&mut b.state, goal_x, landed_y, landed_h)
 }
+use super::clipboard;
+
+fn dispatch_command(hwnd: HWND, b: &mut WindowBundle, command: Command) -> (Effect, String) {
+        // Paste needs the clipboard's text before the app can act, and
+        // clipboard calls can reenter the window procedure, so the borrow
+        // ends here and state is re-read after.
+        if command == Command::Paste {
+            let Some(text) = clipboard::get_text(hwnd) else {
+                return (Effect::Nothing, String::new());
+            };
+            return (app::handle_paste(&mut b.state, &text, false), b.state.title());
+        }
+        let effect = app::handle_command(&mut b.state, command);
+        (effect, b.state.title())
+    }
+
 fn execute(hwnd: HWND, effect: Effect, title: &str) {
     match effect {
         Effect::Changed => {
@@ -316,5 +332,9 @@ fn execute(hwnd: HWND, effect: Effect, title: &str) {
             };
         }
         Effect::Quit => unsafe { PostQuitMessage(0) },
+        Effect::CopyToClipboard(text) => {
+            // The clipboard is shared; a failure here is not worth a dialog.
+            let _ = clipboard::set_text(hwnd, &text);
+        }
     }
 }

@@ -69,6 +69,10 @@ pub enum Command {
     FileOpen,
     FileSave,
     Exit,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
     About,
 }
 
@@ -79,6 +83,10 @@ impl Command {
             Command::FileOpen => 101,
             Command::FileSave => 102,
             Command::Exit => 103,
+            Command::Cut => 200,
+            Command::Copy => 201,
+            Command::Paste => 202,
+            Command::SelectAll => 203,
             Command::About => 500,
         }
     }
@@ -89,7 +97,35 @@ impl Command {
             101 => Some(Command::FileOpen),
             102 => Some(Command::FileSave),
             103 => Some(Command::Exit),
+            200 => Some(Command::Cut),
+            201 => Some(Command::Copy),
+            202 => Some(Command::Paste),
+            203 => Some(Command::SelectAll),
             500 => Some(Command::About),
+            _ => None,
+        }
+    }
+
+    /// Every command, for the floor to build its accelerator table.
+    pub const ALL: &'static [Command] = &[
+        Command::FileNew,
+        Command::FileOpen,
+        Command::FileSave,
+        Command::Exit,
+        Command::Cut,
+        Command::Copy,
+        Command::Paste,
+        Command::SelectAll,
+        Command::About,
+    ];
+
+    /// The keyboard shortcut as (ASCII key, Ctrl, Shift), if the command has one.
+    pub const fn accel(self) -> Option<(char, bool, bool)> {
+        match self {
+            Command::Cut => Some(('X', true, false)),
+            Command::Copy => Some(('C', true, false)),
+            Command::Paste => Some(('V', true, false)),
+            Command::SelectAll => Some(('A', true, false)),
             _ => None,
         }
     }
@@ -117,7 +153,16 @@ pub const MENU: &[Menu] = &[
             MenuItem { label: "E&xit", command: Some(Command::Exit) },
         ],
     },
-    Menu { label: "&Edit", items: &[] },
+    Menu {
+        label: "&Edit",
+        items: &[
+            MenuItem { label: "Cu&t", command: Some(Command::Cut) },
+            MenuItem { label: "&Copy", command: Some(Command::Copy) },
+            MenuItem { label: "&Paste", command: Some(Command::Paste) },
+            MenuItem { label: "", command: None },
+            MenuItem { label: "Select &All", command: Some(Command::SelectAll) },
+        ],
+    },
     Menu { label: "&Format", items: &[] },
     Menu { label: "&View", items: &[] },
     Menu {
@@ -127,7 +172,7 @@ pub const MENU: &[Menu] = &[
 ];
 
 // Intentions for the floor to execute.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     /// State changed: retitle and repaint.
     Changed,
@@ -136,6 +181,8 @@ pub enum Effect {
     CaretMoved,
     /// Dirty Exit: ask before discarding.
     ConfirmDiscard,
+    /// Put this text on the clipboard.
+    CopyToClipboard(String),
     About,
     Quit,
 }
@@ -172,7 +219,24 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
                 Effect::Quit
             }
         }
+        Command::Cut => {
+            let taken = s.selected_text().to_string();
+            s.delete_selection();
+            if taken.is_empty() { Effect::Nothing } else { Effect::CopyToClipboard(taken) }
+        }
+        Command::Copy => match s.selection() {
+            None => Effect::Nothing,
+            Some(_) => Effect::CopyToClipboard(s.selected_text().to_string()),
+        },
+        // The floor reads the clipboard first and calls `handle_paste` instead.
+        Command::Paste => Effect::Nothing,
         Command::About => Effect::About,
+        Command::SelectAll => {
+            s.anchor = 0;
+            s.move_caret(char_count(&s.document), true);
+            s.goal_x = None;
+            Effect::CaretMoved
+        }
     }
 }
 
@@ -256,6 +320,27 @@ pub fn handle_char(s: &mut AppState, ch: char) -> Effect {
         _ => s.insert(ch),
     }
     Effect::Changed
+}
+
+/// Pastes `text` at the caret, replacing any selection.
+pub fn handle_paste(s: &mut AppState, text: &str, clean: bool) -> Effect {
+    let text = if clean { clean_text(text) } else { text.to_string() };
+    if text.is_empty() {
+        return Effect::Nothing;
+    }
+    s.delete_selection();
+    let at = byte_offset(&s.document, s.caret);
+    s.document.insert_str(at, &text);
+    let moved = text.chars().count();
+    s.caret += moved;
+    s.anchor = s.caret;
+    s.dirty = true;
+    Effect::Changed
+}
+
+/// Paste-cleaning rules. Slice 3 fills these in; identity until then.
+pub fn clean_text(text: &str) -> String {
+    text.to_string()
 }
 
 /// Feeds one WM_CHAR code unit. Characters outside the BMP (emoji, rare CJK)
@@ -1167,6 +1252,114 @@ mod tests {
         s.anchor = 0;
         s.set_caret_utf16(7, true); // Shift+click
         assert_eq!(s.selection(), Some(0..7));
+    }
+
+    // ---- clipboard commands ------------------------------------------------
+
+    #[test]
+    fn copy_hands_the_selection_to_the_floor_and_changes_nothing() {
+        let mut s = doc("hello world", 5);
+        s.anchor = 0;
+        assert_eq!(handle_command(&mut s, Command::Copy), Effect::CopyToClipboard("hello".into()));
+        assert_eq!(s.document, "hello world");
+        assert_eq!((s.caret, s.anchor), (5, 0)); // selection intact
+        assert!(!s.dirty);
+    }
+
+    #[test]
+    fn copy_with_no_selection_is_a_noop() {
+        let mut s = doc("hello", 2);
+        assert_eq!(handle_command(&mut s, Command::Copy), Effect::Nothing);
+    }
+
+    #[test]
+    fn cut_copies_and_deletes_the_selection() {
+        let mut s = doc("hello world", 5);
+        s.anchor = 0;
+        assert_eq!(handle_command(&mut s, Command::Cut), Effect::CopyToClipboard("hello".into()));
+        assert_eq!(s.document, " world");
+        assert_eq!((s.caret, s.anchor), (0, 0));
+        assert!(s.dirty);
+    }
+
+    #[test]
+    fn cut_a_backwards_selection_removes_the_same_text() {
+        let mut s = doc("hello world", 0);
+        s.anchor = 5;
+        assert_eq!(handle_command(&mut s, Command::Cut), Effect::CopyToClipboard("hello".into()));
+        assert_eq!(s.document, " world");
+        assert_eq!((s.caret, s.anchor), (0, 0));
+    }
+
+    #[test]
+    fn cut_with_no_selection_is_a_noop() {
+        let mut s = doc("hello", 2);
+        assert_eq!(handle_command(&mut s, Command::Cut), Effect::Nothing);
+        assert_eq!(s.document, "hello");
+    }
+
+    #[test]
+    fn paste_inserts_at_the_caret_and_leaves_the_caret_after_it() {
+        let mut s = doc("ab", 1);
+        assert_eq!(handle_paste(&mut s, "XY", false), Effect::Changed);
+        assert_eq!(s.document, "aXYb");
+        assert_eq!((s.caret, s.anchor), (3, 3));
+        assert!(s.dirty);
+    }
+
+    #[test]
+    fn paste_replaces_the_selection() {
+        let mut s = doc("hello world", 5);
+        s.anchor = 0;
+        handle_paste(&mut s, "goodbye", false);
+        assert_eq!(s.document, "goodbye world");
+        assert_eq!((s.caret, s.anchor), (7, 7));
+    }
+
+    #[test]
+    fn pasting_nothing_is_a_noop() {
+        let mut s = doc("abc", 1);
+        assert_eq!(handle_paste(&mut s, "", false), Effect::Nothing);
+        assert_eq!(s.document, "abc");
+        assert!(!s.dirty);
+    }
+
+    #[test]
+    fn paste_preserves_multi_line_and_non_bmp_text() {
+        let mut s = state();
+        handle_paste(&mut s, "a\u{1F600}\nb", false);
+        assert_eq!(s.document, "a\u{1F600}\nb");
+        assert_eq!(s.caret, 4);
+    }
+
+    #[test]
+    fn select_all_selects_the_whole_document() {
+        let mut s = doc("abc\ndef", 5);
+        assert_eq!(handle_command(&mut s, Command::SelectAll), Effect::CaretMoved);
+        assert_eq!(s.selection(), Some(0..7));
+        assert_eq!((s.anchor, s.caret), (0, 7));
+    }
+
+    #[test]
+    fn select_all_on_an_empty_document_selects_nothing() {
+        let mut s = state();
+        assert_eq!(handle_command(&mut s, Command::SelectAll), Effect::CaretMoved);
+        assert_eq!(s.selection(), None);
+    }
+
+    #[test]
+    fn clipboard_commands_have_ids_and_shortcuts() {
+        assert_eq!(Command::Cut.id(), 200);
+        assert_eq!(Command::Copy.id(), 201);
+        assert_eq!(Command::Paste.id(), 202);
+        assert_eq!(Command::SelectAll.id(), 203);
+        assert_eq!(Command::from_id(202), Some(Command::Paste));
+        assert_eq!(Command::Paste.accel(), Some(('V', true, false)));
+        assert_eq!(Command::Cut.accel(), Some(('X', true, false)));
+        assert_eq!(Command::Copy.accel(), Some(('C', true, false)));
+        assert_eq!(Command::SelectAll.accel(), Some(('A', true, false)));
+        assert_eq!(Command::FileSave.accel(), None); // not yet
+        assert_eq!(Command::About.accel(), None);
     }
 
     // ---- reveal only follows the caret --------------------------------------

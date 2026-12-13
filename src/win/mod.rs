@@ -3,6 +3,7 @@
 // The Win32 floor: class registration, window creation, message pump.
 
 mod airlock;
+mod clipboard;
 mod d2d;
 mod menu;
 
@@ -67,6 +68,7 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
     };
 
     menu::install(hwnd)?;
+    let accelerators = menu::build()?;
 
     // `<= 0`: 0 = WM_QUIT; -1 = error (treating -1 as "keep going" spins hot).
     let mut msg = wm::MSG::default();
@@ -74,6 +76,9 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
         let r = unsafe { wm::GetMessageW(&mut msg, None, 0, 0) };
         if r.0 <= 0 {
             break;
+        }
+        if menu::translate(hwnd, accelerators, &msg) {
+            continue;
         }
         let _ = unsafe { wm::TranslateMessage(&msg) };
         unsafe { wm::DispatchMessageW(&msg) };
