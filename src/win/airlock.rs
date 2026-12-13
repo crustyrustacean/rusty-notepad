@@ -14,14 +14,15 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{
         CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, KillTimer, MB_ICONWARNING,
         MB_OK, MB_YESNO, MessageBoxW, PostQuitMessage, SetTimer, SetWindowLongPtrW,
-        SetWindowTextW, WM_CHAR, WM_COMMAND, WM_DESTROY, WM_KILLFOCUS, WM_KEYDOWN, WM_LBUTTONDOWN,
+        SetWindowTextW, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_KILLFOCUS, WM_KEYDOWN,
+        WM_LBUTTONDOWN,
         WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER,
         IDYES,
     },
 };
 use windows::core::{HSTRING, Result, w};
 
-use super::d2d::D2dRenderer;
+use super::d2d::{self, D2dRenderer};
 use crate::app::{self, AppState, Command, Effect, Move};
 
 pub struct WindowBundle {
@@ -208,14 +209,29 @@ fn wndproc_inner(
         WM_PAINT => {
             // Owned copy: no state borrow is live inside the renderer.
             let b = unsafe { &mut *bundle_ptr };
+            b.state.padding = d2d::MARGIN;
             let wide = b.state.document_utf16();
-            let caret = if b.focused && b.caret_visible { Some(utf16_pos(&b.state)) } else { None };
-            let scroll_y = b.state.scroll_y;
-            b.renderer.paint(hwnd, &wide, caret, scroll_y)?;
-            // The layout now exists: feed its measurements back to the app.
+            b.renderer.layout(hwnd, &wide)?;
+            // The layout reflects the current text: clamp to it, and bring
+            // the caret into view if it has left, before anything is drawn.
             let b = unsafe { &mut *bundle_ptr };
             b.state.content_height = b.renderer.content_height();
             app::clamp_scroll(&mut b.state);
+            if let Some((_, y, h)) = b.renderer.caret_geometry(utf16_pos(&b.state), b.state.scroll_y) {
+                app::reveal(&mut b.state, y, h);
+            }
+            let caret = if b.focused && b.caret_visible { Some(utf16_pos(&b.state)) } else { None };
+            let scroll_y = b.state.scroll_y;
+            b.renderer.draw(hwnd, caret, scroll_y)?;
+            Ok(LRESULT(0))
+        }
+
+        // The X button, Alt+F4: same question as File > Exit.
+        WM_CLOSE => {
+            let b = unsafe { &mut *bundle_ptr };
+            let (effect, title) =
+                (app::handle_command(&mut b.state, Command::Exit), b.state.title());
+            execute(hwnd, effect, &title);
             Ok(LRESULT(0))
         }
 

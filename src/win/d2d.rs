@@ -121,30 +121,37 @@ impl D2dRenderer {
         Ok(())
     }
 
-    pub fn paint(&mut self, hwnd: HWND, wide: &[u16], caret: Option<u32>, scroll_y: f32) -> Result<()> {
+    /// Lays the text out for the current client size. Nothing is drawn; the
+    /// app clamps and reveals against the fresh measurements in between, and
+    /// `draw` then paints at whatever scroll offset it settled on.
+    pub fn layout(&mut self, hwnd: HWND, wide: &[u16]) -> Result<()> {
         let (dpi_x, dpi_y) = self.dpi();
         let (cw, ch) = client_px(hwnd)?;
-        let width_dip = cw as f32 * 96.0 / dpi_x;
-        let height_dip = ch as f32 * 96.0 / dpi_y;
 
         // First paint can arrive before any WM_SIZE.
         if self.target.is_none() {
             self.create_target(hwnd, cw, ch)?;
         }
-        let target = self.target.as_ref().expect("target exists");
 
-        // Layout rebuilt every paint: correct and simple at notepad sizes.
+        // Rebuilt every paint: correct and simple at notepad sizes.
+        let width_dip = cw as f32 * 96.0 / dpi_x;
+        let height_dip = ch as f32 * 96.0 / dpi_y;
         let text_w = (width_dip - 2.0 * MARGIN).max(0.0);
         let text_h = (height_dip - 2.0 * MARGIN).max(0.0);
-        self.layout = Some(unsafe {
-            self.dwrite.CreateTextLayout(wide, &self.text_format, text_w, text_h)?
-        });
+        self.layout = Some(unsafe { self.dwrite.CreateTextLayout(wide, &self.text_format, text_w, text_h)? });
         self.layout_size = (text_w, text_h);
-        let layout = self.layout.as_ref().expect("layout just built");
+        Ok(())
+    }
 
+    /// Presents one frame. `scroll_y` is how far the text is scrolled up, in
+    /// DIPs; `caret` is drawn only while the window has focus.
+    pub fn draw(&mut self, hwnd: HWND, caret: Option<u32>, scroll_y: f32) -> Result<()> {
+        let (cw, ch) = client_px(hwnd)?;
+        let layout = self.layout.as_ref().expect("layout() runs first");
+
+        let target = self.target.as_ref().expect("target exists");
         unsafe { target.rt.BeginDraw() };
         unsafe { target.rt.Clear(Some(&PAPER)) };
-
         unsafe {
             target.rt.DrawTextLayout(
                 Vector2 { x: MARGIN, y: MARGIN - scroll_y },
@@ -154,7 +161,7 @@ impl D2dRenderer {
             );
         }
 
-        // Caret: shown only when `caret` is Some (the window has focus).
+        // Shown only while the window has focus.
         if let Some(rect) = caret.and_then(|pos| self.caret_rect(pos, scroll_y)) {
             unsafe { target.rt.FillRectangle(&rect, &target.ink) };
         }
@@ -167,7 +174,7 @@ impl D2dRenderer {
         if let Err(e) = unsafe { target.rt.EndDraw(None, None) } {
             if e.code() == D2DERR_RECREATE_TARGET {
                 self.recreate(hwnd, cw, ch)?;
-                return self.paint(hwnd, wide, caret, scroll_y);
+                return self.draw(hwnd, caret, scroll_y);
             }
             return Err(e);
         }

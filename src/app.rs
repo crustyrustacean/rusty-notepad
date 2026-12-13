@@ -20,6 +20,7 @@ pub struct AppState {
     pub view_height: f32,          // client height in DIPs; 0 until the first WM_SIZE
     pub view_width: f32,           // client width in DIPs
     pub content_height: f32,       // laid-out text height, measured by the floor
+    pub padding: f32,              // blank band above the text and below the last line
 }
 
 impl AppState {
@@ -291,17 +292,18 @@ pub fn reveal(s: &mut AppState, caret_y: f32, caret_h: f32) {
         return;
     }
     let bottom = caret_y + caret_h;
-    if caret_y < 0.0 {
-        s.scroll_y += caret_y;
-    } else if bottom > s.view_height {
-        s.scroll_y += bottom - s.view_height;
+    if caret_y < s.padding {
+        s.scroll_y += caret_y - s.padding;
+    } else if bottom > s.view_height - s.padding {
+        s.scroll_y += bottom - (s.view_height - s.padding);
     }
     clamp_scroll(s);
 }
 
-/// Keeps the scroll offset non-negative and within the document.
+/// Keeps the scroll offset within the document: not above its first line
+/// and not so far down that the padding under the last line shows.
 pub fn clamp_scroll(s: &mut AppState) {
-    let max = (s.content_height - s.view_height).max(0.0);
+    let max = (s.content_height + 2.0 * s.padding - s.view_height).max(0.0);
     s.scroll_y = s.scroll_y.clamp(0.0, max);
 }
 
@@ -790,6 +792,59 @@ mod tests {
         s.content_height = 150.0; // text deleted
         clamp_scroll(&mut s);
         assert_eq!(s.scroll_y, 50.0);
+    }
+
+    #[test]
+    fn padding_is_part_of_the_scrollable_extent() {
+        // Symptom: the last line of a 27-line document was cut off at the
+        // bottom and the wheel could not reach it.
+        let mut s = state();
+        s.view_height = 181.0;
+        s.content_height = 505.83;
+        s.padding = 8.0;
+        scroll_by(&mut s, 10_000.0);
+        // The text ends at padding + content; the view shows its last
+        // `view_height` DIPs, with padding left under the final line.
+        assert!((s.scroll_y - (505.83 + 16.0 - 181.0)).abs() < 0.01, "{}", s.scroll_y);
+        let text_bottom_on_screen = s.padding + s.content_height - s.scroll_y;
+        assert!((text_bottom_on_screen - (181.0 - 8.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn reveal_keeps_padding_clear_at_the_top() {
+        let mut s = state();
+        s.view_height = 100.0;
+        s.content_height = 500.0;
+        s.padding = 8.0;
+        s.scroll_y = 100.0;
+        // The caret is a full line above the view (Up from the first visible line).
+        reveal(&mut s, -10.73, 18.73);
+        assert!((s.scroll_y - (100.0 - 8.0 - 10.73)).abs() < 0.01, "{}", s.scroll_y);
+    }
+
+    #[test]
+    fn reveal_keeps_padding_clear_at_the_bottom() {
+        let mut s = state();
+        s.view_height = 100.0;
+        s.content_height = 500.0;
+        s.padding = 8.0;
+        // The caret bottom is at 97: inside the view, but inside the padding.
+        reveal(&mut s, 78.27, 18.73);
+        assert!((s.scroll_y - 5.0).abs() < 0.01, "{}", s.scroll_y);
+    }
+
+    #[test]
+    fn a_short_document_leaves_padding_on_every_side() {
+        let mut s = state();
+        s.view_height = 300.0;
+        s.content_height = 18.73;
+        s.padding = 8.0;
+        clamp_scroll(&mut s);
+        assert_eq!(s.scroll_y, 0.0); // nothing to scroll
+        s.content_height = 290.0; // 2*8 + 290 = 306 > 300: scrollable by 6
+        clamp_scroll(&mut s);
+        scroll_by(&mut s, 100.0);
+        assert!((s.scroll_y - 6.0).abs() < 0.01, "{}", s.scroll_y);
     }
 
     #[test]
