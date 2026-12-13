@@ -89,6 +89,15 @@ The alignment commit also fixed real bugs the original carried:
 
 ## Bugs found since (and what they taught)
 
+- **The selection that wasn't highlighted** — Shift+arrows selected text
+  (Copy proved it), but nothing was drawn. `IDWriteTextLayout::HitTestTextRange`
+  reports the rectangle count you need by *failing* the sizing call with
+  `E_INSUFFICIENT_BUFFER` and writing the count — by design. `?` on that
+  call turned the expected failure into "no rectangles." **Lessons:** (1)
+  a two-call sizing API's first call returning an error can be the protocol,
+  not a failure — read the contract before propagating; (2) "the state is
+  right but the screen is blank" is a floor bug, so probe what the renderer
+  is *asked to draw*, not what the app state holds.
 - **The goal column that wasn't** — Up/Down across a short line lost the
   column: from column 6, Up onto a 2-character line then Up again landed at
   column 2, not 6. Cause: the "remember where I started" value was being
@@ -160,9 +169,12 @@ src/
 └── win/            — the floor: the only tree that names windows::Win32
     ├── mod.rs        — run(): register class, create window, message pump
     ├── airlock.rs    — the WndProc boundary + Effect execution
+    ├── clipboard.rs  — the only code that opens the clipboard: text in,
+    │                 text out, plain-text format only
     ├── d2d.rs        — the D2D/DirectWrite renderer: paint, text layout,
-    │                 caret geometry, hit-testing
-    └── menu.rs       — builds the real menu from app::MENU
+    │                 selection rects, caret geometry, hit-testing
+    └── menu.rs       — builds the menu and the accelerator table from the
+                      same app data (so labels, ids and shortcuts can't drift)
 ```
 
 1. **The windowing floor** (`src/win/`) — `windows::Win32::*`, raw and
@@ -188,8 +200,11 @@ input. The three kinds of state stay separated — what the app is *about*
 (platform).
 
 **The app decides; the floor acts.** Handlers in `app.rs` return `Effect`s —
-intentions (`Changed`, `ConfirmDiscard`, `Quit`, …) — and the floor's airlock
-executes them as Win32 calls. Supporting invariant: **owned data crosses every
+intentions (`Changed`, `ConfirmDiscard`, `CopyToClipboard`, `Quit`, …) — and
+the floor's airlock executes them as Win32 calls. The clipboard follows the
+same rule: `app.rs` decides *what* text to copy and what to do with pasted
+text; `win/clipboard.rs` is the only code that opens it, and handlers take
+and return `String`s, never a `HANDLE`. Supporting invariant: **owned data crosses every
 boundary**. No reference derived from the raw state pointer survives a call
 that can reenter (`MessageBoxW` pumps messages), which converts the classic
 reentrancy hazard into a shape the borrow checker can see. State parks at
@@ -228,7 +243,18 @@ In the order the need will be felt (✓ = shipped):
    (the view follows the caret to the edges), mouse wheel at three lines per
    notch, clamped to the document. Still to do: a scrollbar control, and
    horizontal scroll (text wraps, so there is nothing to scroll yet).
-9. **An HTTP fetcher** — the server-knowledge bridge: async runtime, event
+9. ✓ **Selection + clipboard** — a selection is an *anchor* beside the
+   caret (no selection is `anchor == caret`), and every caret move goes
+   through one `move_caret(to, extend)` so no handler can forget to collapse
+   or extend. Shift+arrows, click, drag (with `SetCapture`), double-click a
+   word. Cut/Copy/Paste/Select All by menu or Ctrl+X/C/V/A; shortcuts are an
+   accelerator table built from the same `app::Command` data as the menu.
+   Paste asks for `CF_UNICODETEXT` only, so formatting never leaves the
+   source app; **Paste Clean** (Ctrl+Shift+V) additionally runs the pure,
+   per-rule-tested `clean_text` (line endings, control and invisible
+   characters, exotic spaces, curly quotes, trailing spaces, blank-line
+   runs). Next in this area: undo/redo.
+10. **An HTTP fetcher** — the server-knowledge bridge: async runtime, event
    bridge over the message pump, UI thread never blocks. The smallest app that
    demonstrates the whole circle.
 
