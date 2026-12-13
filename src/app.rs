@@ -13,6 +13,7 @@ pub struct AppState {
     pub width: i32,                // client size, kept current by Resize
     pub height: i32,
     pub caret: usize,              // char index into `document`; always <= char count
+    pub pending_surrogate: Option<u16>, // high half of a split UTF-16 character
 }
 
 impl AppState {
@@ -158,6 +159,21 @@ impl AppState {
         self.caret = self.caret.min(char_count(&self.document));
     }
 
+    /// Places the caret from a UTF-16 text position (a DirectWrite hit-test).
+    /// A position inside a surrogate pair snaps to the char boundary before it.
+    pub fn set_caret_utf16(&mut self, utf16: usize) {
+        let mut units = 0usize;
+        let mut chars = 0usize;
+        for c in self.document.chars() {
+            if units + c.len_utf16() > utf16 {
+                break; // this char would overshoot: stop at the boundary before it
+            }
+            units += c.len_utf16();
+            chars += 1;
+        }
+        self.caret = chars;
+    }
+
     fn insert(&mut self, c: char) {
         let at = self.caret_offset();
         self.document.insert(at, c);
@@ -188,6 +204,43 @@ pub fn handle_char(s: &mut AppState, ch: char) -> Effect {
     }
     Effect::Changed
 }
+
+/// Feeds one WM_CHAR code unit. Characters outside the BMP (emoji, rare CJK)
+/// arrive as two consecutive units: the first is parked until its partner
+/// arrives, and the pair is inserted as one character.
+pub fn handle_code_unit(s: &mut AppState, unit: u16) -> Effect {
+    match (s.pending_surrogate, unit) {
+        // Second half of a pair.
+        (Some(high), low @ 0xDC00..=0xDFFF) => {
+            s.pending_surrogate = None;
+            let c = char::from_u32(0x10000 + ((high as u32 - 0xD800) << 10) + (low as u32 - 0xDC00))
+                .unwrap_or(REPLACEMENT);
+            s.insert(c);
+            Effect::Changed
+        }
+        // First half of a pair: park it and wait.
+        (None, high @ 0xD800..=0xDBFF) => {
+            s.pending_surrogate = Some(high);
+            Effect::Nothing
+        }
+        // A low half with no partner: not a character, dropped.
+        (_, 0xDC00..=0xDFFF) => Effect::Nothing,
+        // A parked high half interrupted by ordinary text: the half is dropped.
+        (Some(_), _) => {
+            s.pending_surrogate = None;
+            handle_char(s, unit_to_char(unit))
+        }
+        (None, _) => handle_char(s, unit_to_char(unit)),
+    }
+}
+
+/// A lone UTF-16 code unit as a character. Surrogate halves are not
+/// characters on their own, so they become U+FFFD.
+fn unit_to_char(unit: u16) -> char {
+    char::from_u32(unit as u32).unwrap_or(REPLACEMENT)
+}
+
+const REPLACEMENT: char = '\u{FFFD}';
 
 pub fn handle_delete(s: &mut AppState) -> Effect {
     let at = s.caret_offset();
@@ -325,6 +378,56 @@ mod tests {
             assert_eq!(Command::from_id(c.id()), Some(c));
         }
         assert_eq!(Command::from_id(999), None);
+    }
+
+    #[test]
+    fn surrogate_pairs_become_one_char() {
+        let mut s = state();
+        // U+1F600 (grinning face) arrives as D83D DE00.
+        assert_eq!(handle_code_unit(&mut s, 0xD83D), Effect::Nothing);
+        assert_eq!(s.document, ""); // parked, nothing inserted yet
+        assert_eq!(handle_code_unit(&mut s, 0xDE00), Effect::Changed);
+        assert_eq!(s.document, "\u{1F600}");
+        assert_eq!(s.caret, 1);
+        assert_eq!(s.pending_surrogate, None);
+    }
+
+    #[test]
+    fn code_units_round_trip_bmp_and_non_bmp() {
+        let text = "hi \u{1F600}\u{4e2d}\u{1D11E}!";
+        let mut s = state();
+        for unit in text.encode_utf16() {
+            handle_code_unit(&mut s, unit);
+        }
+        assert_eq!(s.document, text);
+        assert_eq!(s.caret, char_count(text));
+    }
+
+    #[test]
+    fn stray_low_surrogate_is_dropped() {
+        let mut s = state();
+        handle_code_unit(&mut s, 0xDE00);
+        assert_eq!(s.document, "");
+        assert!(!s.dirty);
+    }
+
+    #[test]
+    fn parked_high_surrogate_interrupted_by_text_is_dropped() {
+        let mut s = state();
+        handle_code_unit(&mut s, 0xD83D); // high half parks
+        handle_code_unit(&mut s, b'a' as u16); // ordinary text interrupts
+        assert_eq!(s.document, "a");
+        assert_eq!(s.pending_surrogate, None);
+    }
+
+    #[test]
+    fn ordinary_text_still_works_through_code_units() {
+        let mut s = state();
+        for unit in "ab\nc".encode_utf16() {
+            handle_code_unit(&mut s, unit);
+        }
+        assert_eq!(s.document, "ab\nc");
+        assert_eq!(s.caret, 4);
     }
 
     // ---- caret: editing at position ---------------------------------------
@@ -485,6 +588,36 @@ mod tests {
         let mut s = doc("abc", 2);
         handle_command(&mut s, Command::FileNew);
         assert_eq!(s.caret, 0);
+    }
+
+    #[test]
+    fn set_caret_utf16_counts_units_not_chars() {
+        // "a" = 1 unit, emoji = 2 units, "b" = 1 unit.
+        let mut s = doc("a\u{1F600}b", 0);
+        s.set_caret_utf16(0);
+        assert_eq!(s.caret, 0);
+        s.set_caret_utf16(1);
+        assert_eq!(s.caret, 1); // between a and emoji
+        s.set_caret_utf16(2);
+        assert_eq!(s.caret, 1); // inside the pair: snaps before the emoji
+        s.set_caret_utf16(3);
+        assert_eq!(s.caret, 2); // after emoji
+        s.set_caret_utf16(4);
+        assert_eq!(s.caret, 3); // end
+        s.set_caret_utf16(99);
+        assert_eq!(s.caret, 3); // clamped
+    }
+
+    #[test]
+    fn utf16_round_trips_through_char_index() {
+        let text = "ab\u{1F600}cd\u{e9}";
+        let s = doc(text, 0);
+        for n in 0..=char_count(text) {
+            let units = text[..byte_offset(text, n)].encode_utf16().count();
+            let mut t = doc(text, 0);
+            t.set_caret_utf16(units);
+            assert_eq!(t.caret, n, "char {n} (utf16 {units})");
+        }
     }
 
     #[test]

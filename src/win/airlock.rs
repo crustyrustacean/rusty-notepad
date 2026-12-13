@@ -9,13 +9,13 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     Graphics::Gdi::InvalidateRect,
     UI::Input::KeyboardAndMouse::{
-        VK_DELETE, VK_END, VK_HOME, VK_LEFT, VK_RIGHT,
+        SetFocus, VK_DELETE, VK_END, VK_HOME, VK_LEFT, VK_RIGHT,
     },
     UI::WindowsAndMessaging::{
         CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, KillTimer, MB_ICONWARNING,
         MB_OK, MB_YESNO, MessageBoxW, PostQuitMessage, SetTimer, SetWindowLongPtrW,
-        SetWindowTextW, WM_CHAR, WM_COMMAND, WM_DESTROY, WM_KILLFOCUS, WM_KEYDOWN, WM_NCCREATE,
-        WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER, IDYES,
+        SetWindowTextW, WM_CHAR, WM_COMMAND, WM_DESTROY, WM_KILLFOCUS, WM_KEYDOWN, WM_LBUTTONDOWN,
+        WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER, IDYES,
     },
 };
 use windows::core::{HSTRING, Result, w};
@@ -104,11 +104,11 @@ fn wndproc_inner(
         }
 
         WM_CHAR => {
-            let ch = char::from_u32(wparam.0 as u32).unwrap_or('\0');
+            let unit = (wparam.0 & 0xFFFF) as u16;
             let (effect, title) = {
                 let b = unsafe { &mut *bundle_ptr };
                 b.caret_visible = true;
-                (app::handle_char(&mut b.state, ch), b.state.title())
+                (app::handle_code_unit(&mut b.state, unit), b.state.title())
             };
             execute(hwnd, effect, &title)?;
             Ok(LRESULT(0))
@@ -158,6 +158,23 @@ fn wndproc_inner(
             if wparam.0 as usize == CARET_TIMER_ID {
                 let b = unsafe { &mut *bundle_ptr };
                 b.caret_visible = !b.caret_visible;
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            }
+            Ok(LRESULT(0))
+        }
+
+        WM_LBUTTONDOWN => {
+            // Clicking the client area also takes keyboard focus.
+            let _ = unsafe { SetFocus(Some(hwnd)) };
+            let b = unsafe { &mut *bundle_ptr };
+            let px = (lparam.0 & 0xFFFF) as u16 as i32;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as u16 as i32;
+            let (dpi_x, dpi_y) = b.renderer.dpi();
+            let x = px as f32 * 96.0 / dpi_x;
+            let y = py as f32 * 96.0 / dpi_y;
+            if let Some(utf16) = b.renderer.hit_test(x, y) {
+                b.state.set_caret_utf16(utf16 as usize);
+                b.caret_visible = true;
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
             Ok(LRESULT(0))

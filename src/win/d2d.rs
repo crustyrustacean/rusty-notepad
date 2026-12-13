@@ -194,7 +194,23 @@ impl D2dRenderer {
         })
     }
 
-    fn dpi(&self) -> (f32, f32) {
+    /// UTF-16 text position for a client-area point in DIPs: click-to-place.
+    /// `None` when there is no layout to query.
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<u32> {
+        let layout = self.layout.as_ref()?;
+        let mut trailing = windows::core::BOOL::default();
+        let mut inside = windows::core::BOOL::default();
+        let mut m = DWRITE_HIT_TEST_METRICS::default();
+        // SAFETY: out-pointers to initialized locals; `layout` is live.
+        unsafe { layout.HitTestPoint(x - MARGIN, y - MARGIN, &mut trailing, &mut inside, &mut m) }
+            .ok()?;
+        // Trailing means the point was past the middle of the hit character:
+        // the caret belongs after it.
+        let pos = m.textPosition + if trailing.as_bool() { m.length } else { 0 };
+        Some(pos)
+    }
+
+    pub fn dpi(&self) -> (f32, f32) {
         let mut x = 0.0f32;
         let mut y = 0.0f32;
         match &self.target {
