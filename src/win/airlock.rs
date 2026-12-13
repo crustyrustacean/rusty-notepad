@@ -284,18 +284,22 @@ fn move_vertical(b: &mut WindowBundle, up: bool, extend: bool) -> Effect {
 use super::clipboard;
 
 fn dispatch_command(hwnd: HWND, b: &mut WindowBundle, command: Command) -> (Effect, String) {
-        // Paste needs the clipboard's text before the app can act, and
-        // clipboard calls can reenter the window procedure, so the borrow
-        // ends here and state is re-read after.
-        if command == Command::Paste {
-            let Some(text) = clipboard::get_text(hwnd) else {
-                return (Effect::Nothing, String::new());
-            };
-            return (app::handle_paste(&mut b.state, &text, false), b.state.title());
-        }
-        let effect = app::handle_command(&mut b.state, command);
-        (effect, b.state.title())
+    // Paste needs the clipboard's text before the app can act, and
+    // clipboard calls can reenter the window procedure, so the borrow
+    // ends here and state is re-read after.
+    if let Some(clean) = match command {
+        Command::Paste => Some(false),
+        Command::PasteClean => Some(true),
+        _ => None,
+    } {
+        let Some(text) = clipboard::get_text(hwnd) else {
+            return (Effect::Nothing, String::new());
+        };
+        return (app::handle_paste(&mut b.state, &text, clean), b.state.title());
     }
+    let effect = app::handle_command(&mut b.state, command);
+    (effect, b.state.title())
+}
 
 fn execute(hwnd: HWND, effect: Effect, title: &str) {
     match effect {
