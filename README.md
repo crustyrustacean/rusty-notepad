@@ -89,6 +89,22 @@ The alignment commit also fixed real bugs the original carried:
 
 ## Bugs found since (and what they taught)
 
+- **The goal column that wasn't** — Up/Down across a short line lost the
+  column: from column 6, Up onto a 2-character line then Up again landed at
+  column 2, not 6. Cause: the "remember where I started" value was being
+  captured from where the caret *landed* (the end of the short line) instead
+  of where it *started*. Found only by tracing (x, y) per move; the unit
+  tests passed because they encoded the same wrong contract.
+  **Lessons:** (1) a sticky value is captured at the *start* of a run, never
+  from its results; (2) tests written from the same mental model as the code
+  confirm that model, not the behavior — the probe earned its keep.
+- **The catch-all that looked like a constant** — adding `WM_MOUSEWHEEL` to
+  the WndProc `match` without importing the constant produced only an
+  "unreachable pattern" warning: an unimported name in a pattern position is
+  a *binding*, so `WM_MOUSEWHEEL => {...}` matched every message and quietly
+  swallowed everything below it. **Lesson:** in a `match` on constants, an
+  "unreachable pattern" warning below a new arm means the arm's name is not
+  the constant you think it is. Never `#[allow]` it away.
 - **The invisible repaint storm (D2D edition)** — after swapping the GDI
   renderer for Direct2D, the app silently repainted ~90x/second forever.
   Symptoms looked unrelated: Help > About "didn't pop up" (its dialog window
@@ -144,9 +160,9 @@ src/
 └── win/            — the floor: the only tree that names windows::Win32
     ├── mod.rs        — run(): register class, create window, message pump
     ├── airlock.rs    — the WndProc boundary + Effect execution
-    ├── paint.rs      — WM_PAINT, renders from owned data
-    ├── menu.rs       — builds the real menu from app::MENU
-    └── wrappers.rs   — RAII types (AutoBrush)
+    ├── d2d.rs        — the D2D/DirectWrite renderer: paint, text layout,
+    │                 caret geometry, hit-testing
+    └── menu.rs       — builds the real menu from app::MENU
 ```
 
 1. **The windowing floor** (`src/win/`) — `windows::Win32::*`, raw and
@@ -193,11 +209,14 @@ In the order the need will be felt (✓ = shipped):
    prompts before discarding changes.
 4. **Real file dialogs** — `GetOpenFileNameW`/`GetSaveFileNameW` replacing the
    fixed `rusty-notes.txt` path.
-5. **The caret** — click to place, arrows to move, insert into the middle of
-   text. Where editing gets genuinely hard. Now standing on DirectWrite:
-   `IDWriteTextLayout` gives `HitTestPoint` (click -> index) and
-   `HitTestTextPosition` (index -> point) — the two primitives the caret
-   needs; the index math stays pure and testable in `app.rs`.
+5. ✓ **The caret** — click to place, arrows to move, insert into the middle of
+   text. Where editing gets genuinely hard. Built on DirectWrite's
+   `IDWriteTextLayout`: `HitTestPoint` (click -> index) and
+   `HitTestTextPosition` (index -> point) are the two primitives; all index
+   math, the goal column, and reveal-caret are pure and tested in `app.rs`.
+   `caret` is a **char index**; UTF-16 and byte conversions happen only at
+   the boundaries. Surrogate pairs (emoji) are recombined from consecutive
+   `WM_CHAR`s and treated as one character throughout.
 6. **DPI awareness manifest** — half-collapsed into item 7 (text and layout
    are DPI-scaled by the render target); what remains is the per-monitor
    manifest so window chrome resizes crisply across mixed-DPI monitors.
@@ -205,7 +224,10 @@ In the order the need will be felt (✓ = shipped):
    replacing the GDI arm. Also **declared the rendering floor**: no lower
    than D2D/DWrite for pixels. (GDI renderer deleted; the lesson lives in
    git history and the repaint-storm bug report above.)
-8. **Scroll** — for overflow beyond the client area.
+8. ✓ **Scroll** — minimal vertical scroll shipped with the caret: reveal-caret
+   (the view follows the caret to the edges), mouse wheel at three lines per
+   notch, clamped to the document. Still to do: a scrollbar control, and
+   horizontal scroll (text wraps, so there is nothing to scroll yet).
 9. **An HTTP fetcher** — the server-knowledge bridge: async runtime, event
    bridge over the message pump, UI thread never blocks. The smallest app that
    demonstrates the whole circle.
