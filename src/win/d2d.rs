@@ -35,6 +35,7 @@ pub const FONT_SIZE: f32 = 16.0;
 pub const MARGIN: f32 = 8.0;
 const CARET_WIDTH: f32 = 2.0;
 const PAPER: D2D1_COLOR_F = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+const HIGHLIGHT: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.60, g: 0.76, b: 0.93, a: 1.0 };
 
 pub struct D2dRenderer {
     factory: ID2D1Factory,
@@ -50,6 +51,7 @@ pub struct D2dRenderer {
 struct Target {
     rt: ID2D1HwndRenderTarget,
     ink: ID2D1SolidColorBrush,
+    highlight: ID2D1SolidColorBrush,
 }
 
 impl D2dRenderer {
@@ -116,8 +118,9 @@ impl D2dRenderer {
         let rt = unsafe { self.factory.CreateHwndRenderTarget(&props, &hwnd_props)? };
         let ink =
             unsafe { rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, None)? };
+        let highlight = unsafe { rt.CreateSolidColorBrush(&HIGHLIGHT, None)? };
 
-        self.target = Some(Target { rt, ink });
+        self.target = Some(Target { rt, ink, highlight });
         Ok(())
     }
 
@@ -145,13 +148,27 @@ impl D2dRenderer {
 
     /// Presents one frame. `scroll_y` is how far the text is scrolled up, in
     /// DIPs; `caret` is drawn only while the window has focus.
-    pub fn draw(&mut self, hwnd: HWND, caret: Option<u32>, scroll_y: f32) -> Result<()> {
+    pub fn draw(
+        &mut self,
+        hwnd: HWND,
+        caret: Option<u32>,
+        selection: Option<(u32, u32)>,
+        scroll_y: f32,
+    ) -> Result<()> {
         let (cw, ch) = client_px(hwnd)?;
         let layout = self.layout.as_ref().expect("layout() runs first");
 
         let target = self.target.as_ref().expect("target exists");
         unsafe { target.rt.BeginDraw() };
         unsafe { target.rt.Clear(Some(&PAPER)) };
+
+        // Selection first, so the text is drawn on top of its highlight.
+        if let Some((from, len)) = selection {
+            for rect in self.selection_rects(from, len, scroll_y) {
+                unsafe { target.rt.FillRectangle(&rect, &target.highlight) };
+            }
+        }
+
         unsafe {
             target.rt.DrawTextLayout(
                 Vector2 { x: MARGIN, y: MARGIN - scroll_y },
@@ -174,11 +191,50 @@ impl D2dRenderer {
         if let Err(e) = unsafe { target.rt.EndDraw(None, None) } {
             if e.code() == D2DERR_RECREATE_TARGET {
                 self.recreate(hwnd, cw, ch)?;
-                return self.draw(hwnd, caret, scroll_y);
+                return self.draw(hwnd, caret, selection, scroll_y);
             }
             return Err(e);
         }
         Ok(())
+    }
+
+    /// Rectangles covering the selected text, in client-area DIPs. A
+    /// selection that wraps spans several lines, so there is one rect per
+    /// line fragment. Empty when the range selects nothing.
+    pub fn selection_rects(&self, from: u32, len: u32, scroll_y: f32) -> Vec<D2D_RECT_F> {
+        let Some(layout) = self.layout.as_ref() else { return Vec::new() };
+        if len == 0 {
+            return Vec::new();
+        }
+        let (origin_x, origin_y) = (MARGIN, MARGIN - scroll_y);
+        let mut needed = 0u32;
+        // SAFETY: out-pointer to an initialized local; `layout` is live.
+        // First call with no buffer: reports how many rects there are.
+        if unsafe { layout.HitTestTextRange(from, len, origin_x, origin_y, None, &mut needed) }
+            .is_err()
+        {
+            return Vec::new();
+        }
+        let mut metrics = vec![DWRITE_HIT_TEST_METRICS::default(); needed as usize];
+        // SAFETY: the slice has `needed` elements, as just reported.
+        let ok = unsafe {
+            layout.HitTestTextRange(from, len, origin_x, origin_y, Some(&mut metrics), &mut needed)
+        }
+        .is_ok();
+        if !ok {
+            return Vec::new();
+        }
+        metrics.truncate(needed as usize);
+        metrics
+            .into_iter()
+            .filter(|m| m.isText.as_bool() || m.width > 0.0)
+            .map(|m| D2D_RECT_F {
+                left: m.left,
+                top: m.top,
+                right: m.left + m.width,
+                bottom: m.top + m.height,
+            })
+            .collect()
     }
 
     /// Caret rectangle for a UTF-16 text position, in client-area DIPs.

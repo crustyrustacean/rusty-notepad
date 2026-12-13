@@ -9,7 +9,8 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     Graphics::Gdi::InvalidateRect,
     UI::Input::KeyboardAndMouse::{
-        SetFocus, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_UP,
+        GetKeyState, SetFocus, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_SHIFT,
+        VK_UP,
     },
     UI::WindowsAndMessaging::{
         CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, KillTimer, MB_ICONWARNING,
@@ -23,7 +24,7 @@ use windows::Win32::{
 use windows::core::{HSTRING, Result, w};
 
 use super::d2d::{self, D2dRenderer};
-use crate::app::{self, AppState, Command, Effect, Move};
+use crate::app::{self, byte_offset, AppState, Command, Effect, Move};
 
 pub struct WindowBundle {
     pub state: AppState,
@@ -116,17 +117,19 @@ fn wndproc_inner(
 
         WM_KEYDOWN => {
             let key = (wparam.0 & 0xFFFF) as u16;
+            // Shift at the moment the key was pressed: selects instead of moves.
+            let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
             let (effect, title) = {
                 let b = unsafe { &mut *bundle_ptr };
                 b.caret_visible = true;
                 let effect = match key {
                     k if k == VK_DELETE.0 => Some(app::handle_delete(&mut b.state)),
-                    k if k == VK_LEFT.0 => app::handle_move(&mut b.state, Move::Left),
-                    k if k == VK_RIGHT.0 => app::handle_move(&mut b.state, Move::Right),
-                    k if k == VK_HOME.0 => app::handle_move(&mut b.state, Move::LineStart),
-                    k if k == VK_END.0 => app::handle_move(&mut b.state, Move::LineEnd),
-                    k if k == VK_UP.0 => Some(move_vertical(b, true)),
-                    k if k == VK_DOWN.0 => Some(move_vertical(b, false)),
+                    k if k == VK_LEFT.0 => app::handle_move(&mut b.state, Move::Left, extend),
+                    k if k == VK_RIGHT.0 => app::handle_move(&mut b.state, Move::Right, extend),
+                    k if k == VK_HOME.0 => app::handle_move(&mut b.state, Move::LineStart, extend),
+                    k if k == VK_END.0 => app::handle_move(&mut b.state, Move::LineEnd, extend),
+                    k if k == VK_UP.0 => Some(move_vertical(b, true, extend)),
+                    k if k == VK_DOWN.0 => Some(move_vertical(b, false, extend)),
                     _ => None,
                 };
                 let effect = effect.unwrap_or(Effect::Nothing);
@@ -174,8 +177,10 @@ fn wndproc_inner(
             let x = px as f32 * 96.0 / dpi_x;
             let y = py as f32 * 96.0 / dpi_y;
             if let Some(utf16) = b.renderer.hit_test(x, y, b.state.scroll_y) {
-                b.state.set_caret_utf16(utf16 as usize);
+                let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                b.state.set_caret_utf16(utf16 as usize, extend);
                 b.state.goal_x = None;
+
                 b.caret_visible = true;
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
@@ -223,7 +228,12 @@ fn wndproc_inner(
             }
             let caret = if b.focused && b.caret_visible { Some(utf16_pos(&b.state)) } else { None };
             let scroll_y = b.state.scroll_y;
-            b.renderer.draw(hwnd, caret, scroll_y)?;
+            // Selection as (UTF-16 start, UTF-16 length) for the renderer.
+            let selection = b.state.selection().map(|r| {
+                (utf16_at(&b.state, r.start) as u32, (utf16_at(&b.state, r.end) - utf16_at(&b.state, r.start)) as u32)
+            });
+            b.renderer.draw(hwnd, caret, selection, scroll_y)?;
+
             Ok(LRESULT(0))
         }
 
@@ -247,14 +257,17 @@ fn wndproc_inner(
     }
 }
 
+/// UTF-16 text position of a char index.
+fn utf16_at(s: &AppState, char_index: usize) -> usize {
+    s.document[..byte_offset(&s.document, char_index)].encode_utf16().count()
+}
+
 /// UTF-16 text position of the caret, in DirectWrite's units.
 fn utf16_pos(s: &AppState) -> u32 {
     s.document[..s.caret_offset()].encode_utf16().count() as u32
 }
 
-/// Up/Down: the floor measures, the app decides where to aim, the floor
-/// hit-tests, the app records the landing and reveals the caret.
-fn move_vertical(b: &mut WindowBundle, up: bool) -> Effect {
+fn move_vertical(b: &mut WindowBundle, up: bool, extend: bool) -> Effect {
     let scroll_y = b.state.scroll_y;
     let from = utf16_pos(&b.state);
     let Some((from_x, _, _)) = b.renderer.caret_geometry(from, scroll_y) else {
@@ -265,10 +278,9 @@ fn move_vertical(b: &mut WindowBundle, up: bool) -> Effect {
     else {
         return Effect::Nothing;
     };
-    b.state.set_caret_utf16(landed as usize);
+    b.state.set_caret_utf16(landed as usize, extend);
     app::vertical_moved(&mut b.state, goal_x, landed_y, landed_h)
 }
-
 fn execute(hwnd: HWND, effect: Effect, title: &str) {
     match effect {
         Effect::Changed => {

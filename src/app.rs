@@ -13,6 +13,7 @@ pub struct AppState {
     pub width: i32,                // client size, kept current by Resize
     pub height: i32,
     pub caret: usize,              // char index into `document`; always <= char count
+    pub anchor: usize,             // selection start as a char index; equals `caret` when nothing is selected
     pub pending_surrogate: Option<u16>, // high half of a split UTF-16 character
     // View state, all in DIPs (1/96 inch). The floor measures; the app decides.
     pub goal_x: Option<f32>,       // x the caret aims for on Up/Down
@@ -27,6 +28,28 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Moves the caret. `extend` keeps the anchor so the selection grows or
+    /// shrinks; otherwise the anchor follows and nothing is selected.
+    pub fn move_caret(&mut self, to: usize, extend: bool) {
+        self.caret = to.min(char_count(&self.document));
+        if !extend {
+            self.anchor = self.caret;
+        }
+    }
+
+    /// The selected text as a char range, ordered, or `None` when the anchor
+    /// and caret coincide.
+    pub fn selection(&self) -> Option<std::ops::Range<usize>> {
+        (self.anchor != self.caret).then(|| self.anchor.min(self.caret)..self.anchor.max(self.caret))
+    }
+
+    pub fn selected_text(&self) -> &str {
+        match self.selection() {
+            Some(r) => &self.document[byte_offset(&self.document, r.start)..byte_offset(&self.document, r.end)],
+            None => "",
+        }
+    }
+
     pub fn document_utf16(&self) -> Vec<u16> {
         self.document.encode_utf16().collect()
     }
@@ -122,6 +145,7 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
         Command::FileNew => {
             s.document.clear();
             s.caret = 0;
+            s.anchor = 0;
             s.file_name = None;
             s.dirty = false;
             Effect::Changed
@@ -130,6 +154,7 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
             // TODO(4): real file dialogs; fixed path until then.
             s.document = std::fs::read_to_string("rusty-notes.txt").unwrap_or_default();
             s.caret = 0;
+            s.anchor = 0;
             s.file_name = Some("rusty-notes.txt".to_string());
             s.dirty = false;
             Effect::Changed
@@ -171,7 +196,7 @@ impl AppState {
 
     /// Places the caret from a UTF-16 text position (a DirectWrite hit-test).
     /// A position inside a surrogate pair snaps to the char boundary before it.
-    pub fn set_caret_utf16(&mut self, utf16: usize) {
+    pub fn set_caret_utf16(&mut self, utf16: usize, extend: bool) {
         let mut units = 0usize;
         let mut chars = 0usize;
         for c in self.document.chars() {
@@ -181,15 +206,33 @@ impl AppState {
             units += c.len_utf16();
             chars += 1;
         }
-        self.caret = chars;
+        self.move_caret(chars, extend);
     }
 
+    /// Inserts at the caret, replacing any selection. The caret ends up
+    /// after the inserted character with nothing selected.
     fn insert(&mut self, c: char) {
+        self.delete_selection();
         let at = self.caret_offset();
         self.document.insert(at, c);
         self.caret += 1;
+        self.anchor = self.caret;
         self.dirty = true;
     }
+
+    /// Removes the selected text and puts the caret at where it started.
+    /// Returns whether anything was deleted.
+    fn delete_selection(&mut self) -> bool {
+        let Some(range) = self.selection() else { return false };
+        let start = byte_offset(&self.document, range.start);
+        let end = byte_offset(&self.document, range.end);
+        self.document.replace_range(start..end, "");
+        self.caret = range.start;
+        self.anchor = range.start;
+        self.dirty = true;
+        true
+    }
+
 }
 
 // Vertical moves need line geometry the app layer does not have; the floor
@@ -253,6 +296,9 @@ fn unit_to_char(unit: u16) -> char {
 const REPLACEMENT: char = '\u{FFFD}';
 
 pub fn handle_delete(s: &mut AppState) -> Effect {
+    if s.delete_selection() {
+        return Effect::Changed;
+    }
     let at = s.caret_offset();
     match s.document[at..].chars().next() {
         Some(c) => {
@@ -265,6 +311,9 @@ pub fn handle_delete(s: &mut AppState) -> Effect {
 }
 
 pub fn handle_backspace(s: &mut AppState) -> Effect {
+    if s.delete_selection() {
+        return Effect::Changed;
+    }
     if s.caret == 0 {
         return Effect::Nothing;
     }
@@ -272,6 +321,7 @@ pub fn handle_backspace(s: &mut AppState) -> Effect {
     let start = s.document[..end].char_indices().last().map_or(0, |(i, _)| i);
     s.document.replace_range(start..end, "");
     s.caret -= 1;
+    s.anchor = s.caret;
     s.dirty = true;
     Effect::Changed
 }
@@ -338,10 +388,19 @@ pub fn scroll_by(s: &mut AppState, delta: f32) -> Effect {
 }
 
 /// Horizontal moves are pure index math; Up/Down return `None` so the floor
-/// can resolve them against the layout.
-pub fn handle_move(s: &mut AppState, move_: Move) -> Option<Effect> {
+/// can resolve them against the layout. `extend` grows the selection from
+/// the anchor instead of collapsing it.
+pub fn handle_move(s: &mut AppState, move_: Move, extend: bool) -> Option<Effect> {
     let at = s.caret_offset();
     let doc = &s.document;
+    // Without Shift, Left/Right first dismiss a selection: the caret goes to
+    // the selection's near edge rather than one step past it.
+    if let (false, Some(range), Move::Left | Move::Right) = (extend, s.selection(), move_) {
+        let edge = if move_ == Move::Left { range.start } else { range.end };
+        s.move_caret(edge, false);
+        s.goal_x = None;
+        return Some(Effect::CaretMoved);
+    }
     let target = match move_ {
         Move::Left => {
             if s.caret == 0 { 0 } else { s.caret - 1 }
@@ -359,7 +418,7 @@ pub fn handle_move(s: &mut AppState, move_: Move) -> Option<Effect> {
         }
         Move::Up | Move::Down => return None,
     };
-    s.caret = target;
+    s.move_caret(target, extend);
     s.goal_x = None; // a horizontal move re-anchors the goal column
     Some(Effect::CaretMoved)
 }
@@ -390,9 +449,7 @@ mod tests {
 
     #[test]
     fn backspace_pops_last_char() {
-        let mut s = state();
-        s.document = "ab".into();
-        s.caret = 2;
+        let mut s = doc("ab", 2);
         handle_char(&mut s, '\u{8}');
         assert_eq!(s.document, "a");
     }
@@ -506,8 +563,9 @@ mod tests {
 
     // ---- caret: editing at position ---------------------------------------
 
+    /// A document with the caret at `caret` and nothing selected.
     fn doc(text: &str, caret: usize) -> AppState {
-        AppState { document: text.into(), caret, ..Default::default() }
+        AppState { document: text.into(), caret, anchor: caret, ..Default::default() }
     }
 
     #[test]
@@ -592,60 +650,60 @@ mod tests {
     #[test]
     fn moves_are_char_indexed() {
         let mut s = doc("a\u{1F600}c", 0);
-        assert_eq!(handle_move(&mut s, Move::Right), Some(Effect::CaretMoved));
+        assert_eq!(handle_move(&mut s, Move::Right, false), Some(Effect::CaretMoved));
         assert_eq!(s.caret, 1);
-        handle_move(&mut s, Move::Right);
+        handle_move(&mut s, Move::Right, false);
         assert_eq!(s.caret, 2); // one press per emoji, not per byte or unit
 
-        handle_move(&mut s, Move::Right);
+        handle_move(&mut s, Move::Right, false);
         assert_eq!(s.caret, 3); // end
-        handle_move(&mut s, Move::Right);
+        handle_move(&mut s, Move::Right, false);
         assert_eq!(s.caret, 3); // clamped at end
 
-        handle_move(&mut s, Move::Left);
+        handle_move(&mut s, Move::Left, false);
         assert_eq!(s.caret, 2);
-        handle_move(&mut s, Move::Left);
+        handle_move(&mut s, Move::Left, false);
         assert_eq!(s.caret, 1);
     }
 
     #[test]
     fn move_left_at_start_clamps() {
         let mut s = doc("abc", 1);
-        handle_move(&mut s, Move::Left);
-        handle_move(&mut s, Move::Left);
+        handle_move(&mut s, Move::Left, false);
+        handle_move(&mut s, Move::Left, false);
         assert_eq!(s.caret, 0);
-        assert_eq!(handle_move(&mut s, Move::Left), Some(Effect::CaretMoved));
+        assert_eq!(handle_move(&mut s, Move::Left, false), Some(Effect::CaretMoved));
         assert_eq!(s.caret, 0);
     }
 
     #[test]
     fn home_and_end_work_per_logical_line() {
         let mut s = doc("ab\ncd\nef", 5); // after the 'd'
-        handle_move(&mut s, Move::LineStart);
+        handle_move(&mut s, Move::LineStart, false);
         assert_eq!(s.caret, 3);
-        handle_move(&mut s, Move::LineEnd);
+        handle_move(&mut s, Move::LineEnd, false);
         assert_eq!(s.caret, 5);
 
-        handle_move(&mut s, Move::LineStart);
-        handle_move(&mut s, Move::LineStart);
+        handle_move(&mut s, Move::LineStart, false);
+        handle_move(&mut s, Move::LineStart, false);
         assert_eq!(s.caret, 3); // stays at this line's start
 
         let mut s = doc("ab\ncd\nef", 8);
-        handle_move(&mut s, Move::LineStart);
+        handle_move(&mut s, Move::LineStart, false);
         assert_eq!(s.caret, 6); // last line's start
-        handle_move(&mut s, Move::LineEnd);
+        handle_move(&mut s, Move::LineEnd, false);
         assert_eq!(s.caret, 8); // end of document
 
         let mut s = doc("ab\ncd", 4);
-        handle_move(&mut s, Move::LineEnd);
+        handle_move(&mut s, Move::LineEnd, false);
         assert_eq!(s.caret, 5);
     }
 
     #[test]
     fn vertical_moves_defer_to_the_floor() {
         let mut s = doc("ab\ncd", 2);
-        assert_eq!(handle_move(&mut s, Move::Up), None);
-        assert_eq!(handle_move(&mut s, Move::Down), None);
+        assert_eq!(handle_move(&mut s, Move::Up, false), None);
+        assert_eq!(handle_move(&mut s, Move::Down, false), None);
         assert_eq!(s.caret, 2); // untouched; floor will set it
     }
 
@@ -668,17 +726,17 @@ mod tests {
     fn set_caret_utf16_counts_units_not_chars() {
         // "a" = 1 unit, emoji = 2 units, "b" = 1 unit.
         let mut s = doc("a\u{1F600}b", 0);
-        s.set_caret_utf16(0);
+        s.set_caret_utf16(0, false);
         assert_eq!(s.caret, 0);
-        s.set_caret_utf16(1);
+        s.set_caret_utf16(1, false);
         assert_eq!(s.caret, 1); // between a and emoji
-        s.set_caret_utf16(2);
+        s.set_caret_utf16(2, false);
         assert_eq!(s.caret, 1); // inside the pair: snaps before the emoji
-        s.set_caret_utf16(3);
+        s.set_caret_utf16(3, false);
         assert_eq!(s.caret, 2); // after emoji
-        s.set_caret_utf16(4);
+        s.set_caret_utf16(4, false);
         assert_eq!(s.caret, 3); // end
-        s.set_caret_utf16(99);
+        s.set_caret_utf16(99, false);
         assert_eq!(s.caret, 3); // clamped
     }
 
@@ -688,7 +746,7 @@ mod tests {
         for n in 0..=char_count(text) {
             let units = text[..byte_offset(text, n)].encode_utf16().count();
             let mut t = doc(text, 0);
-            t.set_caret_utf16(units);
+            t.set_caret_utf16(units, false);
             assert_eq!(t.caret, n, "char {n} (utf16 {units})");
         }
     }
@@ -708,10 +766,10 @@ mod tests {
     fn horizontal_moves_reset_the_goal_column() {
         let mut s = doc("abc", 0);
         s.goal_x = Some(42.0);
-        handle_move(&mut s, Move::Right);
+        handle_move(&mut s, Move::Right, false);
         assert_eq!(s.goal_x, None);
         s.goal_x = Some(42.0);
-        handle_move(&mut s, Move::LineStart);
+        handle_move(&mut s, Move::LineStart, false);
         assert_eq!(s.goal_x, None);
     }
 
@@ -867,6 +925,248 @@ mod tests {
         clamp_scroll(&mut s);
         scroll_by(&mut s, 100.0);
         assert!((s.scroll_y - 6.0).abs() < 0.01, "{}", s.scroll_y);
+    }
+
+    // ---- selection: an anchor plus the caret -----------------------------
+
+    #[test]
+    fn a_fresh_state_has_no_selection() {
+        let s = state();
+        assert_eq!(s.selection(), None);
+        assert_eq!(s.selected_text(), "");
+    }
+
+    #[test]
+    fn selection_is_the_text_between_anchor_and_caret() {
+        let mut s = doc("hello world", 5);
+        s.anchor = 0;
+        assert_eq!(s.selection(), Some(0..5));
+        assert_eq!(s.selected_text(), "hello");
+    }
+
+    #[test]
+    fn selection_is_ordered_whichever_end_the_caret_is() {
+        // Caret *before* the anchor: still a selection, read backwards.
+        let mut s = doc("hello world", 0);
+        s.anchor = 5;
+        assert_eq!(s.selection(), Some(0..5));
+        assert_eq!(s.selected_text(), "hello");
+    }
+
+    #[test]
+    fn anchor_equal_to_caret_is_no_selection() {
+        let mut s = doc("hello", 3);
+        s.anchor = 3;
+        assert_eq!(s.selection(), None);
+    }
+
+    #[test]
+    fn move_caret_without_extend_collapses_the_selection() {
+        let mut s = doc("hello world", 5);
+        s.anchor = 0; // "hello" selected
+        s.move_caret(7, false);
+        assert_eq!(s.caret, 7);
+        assert_eq!(s.selection(), None, "a plain move clears the selection");
+    }
+
+    #[test]
+    fn move_caret_with_extend_keeps_the_anchor() {
+        let mut s = doc("hello world", 5);
+        s.move_caret(8, true);
+        assert_eq!((s.anchor, s.caret), (5, 8));
+        assert_eq!(s.selected_text(), " wo"); // chars 5, 6, 7
+        s.move_caret(2, true); // back past the anchor
+        assert_eq!((s.anchor, s.caret), (5, 2));
+        assert_eq!(s.selection(), Some(2..5));
+    }
+
+    #[test]
+    fn extending_back_to_the_anchor_collapses() {
+        let mut s = doc("hello", 2);
+        s.move_caret(4, true);
+        assert!(s.selection().is_some());
+        s.move_caret(2, true);
+        assert_eq!(s.selection(), None);
+    }
+
+    #[test]
+    fn move_caret_clamps_to_the_document() {
+        let mut s = doc("abc", 0);
+        s.move_caret(99, true);
+        assert_eq!(s.caret, 3);
+    }
+
+    #[test]
+    fn a_moved_caret_is_revealed_on_the_next_paint() {
+        // A moved caret must be revealed (the wheel bug); an unmoved one must not.
+        let mut s = state();
+        s.view_height = 181.0;
+        s.content_height = 505.83;
+        s.scroll_y = 0.0;
+        sync_caret(&mut s, 495.09, 18.73); // first paint: reveals, and remembers
+        let revealed_to = s.scroll_y;
+        s.scroll_y = 0.0; // user wheels to the top
+        sync_caret(&mut s, 495.09, 18.73); // caret unmoved: view holds
+        assert_eq!(s.scroll_y, 0.0);
+        s.move_caret(0, false); // Home
+        sync_caret(&mut s, 8.0, 18.73); // caret moved: synced (already in view)
+        assert_eq!(s.scroll_y, 0.0);
+        s.caret = 52;
+        s.scroll_y = 0.0;
+        sync_caret(&mut s, 495.09, 18.73);
+        assert!((s.scroll_y - revealed_to).abs() < 0.01);
+    }
+
+    #[test]
+    fn shift_arrows_extend_the_selection() {
+        let mut s = doc("abcdef", 2);
+        handle_move(&mut s, Move::Right, true);
+        handle_move(&mut s, Move::Right, true);
+        assert_eq!(s.selection(), Some(2..4));
+        assert_eq!(s.selected_text(), "cd");
+        handle_move(&mut s, Move::Left, true);
+        handle_move(&mut s, Move::Left, true);
+        handle_move(&mut s, Move::Left, true);
+        assert_eq!(s.selection(), Some(1..2)); // crossed back past the anchor
+    }
+
+    #[test]
+    fn shift_home_and_end_select_to_the_line_edges() {
+        let mut s = doc("one two\nthree", 4);
+        handle_move(&mut s, Move::LineStart, true);
+        assert_eq!(s.selected_text(), "one ");
+        // The anchor stays where the selection began (4): End from the
+        // caret's new position selects the other side of it.
+        handle_move(&mut s, Move::LineEnd, true);
+        assert_eq!(s.selection(), Some(4..7));
+        assert_eq!(s.selected_text(), "two");
+    }
+
+    #[test]
+    fn plain_arrows_clear_the_selection() {
+        let mut s = doc("abcdef", 2);
+        handle_move(&mut s, Move::Right, true);
+        assert!(s.selection().is_some());
+        handle_move(&mut s, Move::Right, false);
+        assert_eq!(s.selection(), None);
+        assert_eq!(s.caret, 3);
+    }
+
+    #[test]
+    fn shift_moves_reset_the_goal_column_like_plain_moves() {
+        let mut s = doc("abc", 0);
+        s.goal_x = Some(42.0);
+        handle_move(&mut s, Move::Right, true);
+        assert_eq!(s.goal_x, None);
+    }
+
+    #[test]
+    fn typing_replaces_the_selection() {
+        let mut s = doc("hello world", 5);
+        s.anchor = 0; // "hello" selected
+        assert_eq!(handle_char(&mut s, 'X'), Effect::Changed);
+        assert_eq!(s.document, "X world");
+        assert_eq!((s.caret, s.anchor), (1, 1));
+        assert_eq!(s.selection(), None);
+    }
+
+    #[test]
+    fn enter_replaces_the_selection() {
+        let mut s = doc("abXYcd", 4);
+        s.anchor = 2; // "XY"
+        handle_char(&mut s, '\r');
+        assert_eq!(s.document, "ab\ncd");
+        assert_eq!((s.caret, s.anchor), (3, 3));
+    }
+
+    #[test]
+    fn a_code_unit_replaces_the_selection_like_any_other_char() {
+        let mut s = doc("ab", 2);
+        s.anchor = 0;
+        handle_code_unit(&mut s, 0xD83D);
+        handle_code_unit(&mut s, 0xDE00); // one emoji
+        assert_eq!(s.document, "\u{1F600}");
+        assert_eq!((s.caret, s.anchor), (1, 1));
+    }
+
+    #[test]
+    fn backspace_deletes_the_selection_whole() {
+        let mut s = doc("hello world", 5);
+        s.anchor = 0;
+        assert_eq!(handle_backspace(&mut s), Effect::Changed);
+        assert_eq!(s.document, " world");
+        assert_eq!((s.caret, s.anchor), (0, 0));
+    }
+
+    #[test]
+    fn backspace_deletes_a_backwards_selection_too() {
+        // Caret before the anchor: the whole selection goes, not the char
+        // before the caret.
+        let mut s = doc("hello world", 0);
+        s.anchor = 5;
+        handle_backspace(&mut s);
+        assert_eq!(s.document, " world");
+        assert_eq!((s.caret, s.anchor), (0, 0));
+    }
+
+    #[test]
+    fn delete_deletes_the_selection_whole() {
+        let mut s = doc("hello world", 0);
+        s.anchor = 5;
+        assert_eq!(handle_delete(&mut s), Effect::Changed);
+        assert_eq!(s.document, " world");
+        assert_eq!((s.caret, s.anchor), (0, 0));
+    }
+
+    #[test]
+    fn backspace_and_delete_still_work_with_no_selection() {
+        let mut s = doc("abc", 1);
+        handle_backspace(&mut s);
+        assert_eq!(s.document, "bc");
+        let mut s = doc("abc", 1);
+        handle_delete(&mut s);
+        assert_eq!(s.document, "ac");
+    }
+
+    #[test]
+    fn deleting_a_selection_leaves_no_surrogate_half_behind() {
+        let mut s = doc("a\u{1F600}b", 2);
+        s.anchor = 1; // just the emoji (char index 1)
+        handle_backspace(&mut s);
+        assert_eq!(s.document, "ab");
+    }
+
+    #[test]
+    fn new_and_open_clear_the_selection() {
+        let mut s = doc("abc", 3);
+        s.anchor = 0;
+        handle_command(&mut s, Command::FileNew);
+        assert_eq!((s.caret, s.anchor, s.selection()), (0, 0, None));
+    }
+
+    #[test]
+    fn left_or_right_without_shift_collapses_to_the_selection_edge() {
+        // Standard editor behaviour: the first arrow press dismisses the
+        // selection and lands on its edge, without stepping past it.
+        let mut s = doc("abcdef", 4);
+        s.anchor = 2; // "cd" selected, caret at the right end
+        handle_move(&mut s, Move::Left, false);
+        assert_eq!((s.caret, s.selection()), (2, None));
+        let mut s = doc("abcdef", 2);
+        s.anchor = 4; // selected backwards: caret at the left end
+        handle_move(&mut s, Move::Right, false);
+        assert_eq!((s.caret, s.selection()), (4, None));
+    }
+
+    #[test]
+    fn a_click_collapses_the_selection_and_shift_click_extends_it() {
+        let mut s = doc("hello world", 5);
+        s.anchor = 0; // "hello" selected
+        s.set_caret_utf16(7, false); // plain click
+        assert_eq!((s.caret, s.anchor), (7, 7));
+        s.anchor = 0;
+        s.set_caret_utf16(7, true); // Shift+click
+        assert_eq!(s.selection(), Some(0..7));
     }
 
     // ---- reveal only follows the caret --------------------------------------
