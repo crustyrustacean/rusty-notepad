@@ -1,26 +1,10 @@
-// ============================================================================
-// rusty-notepad -- src/app.rs -- the app layer.
-// ============================================================================
+// src/app.rs
 //
-// Document state, view state, and the app's reactions to OS events. SAFE Rust
-// only: #![forbid(unsafe_code)] plus the absence of any windows::Win32
-// import makes the OS unreachable from this file. Handlers MUTATE STATE and
-// return Effects (intentions); the floor executes them. The app decides, the
-// floor acts: no handler code draws, and no floor code ever decides.
-//
-// Because nothing here touches the OS, the whole state machine is
-// unit-testable with plain cargo test.
-//
-// Terminology (kept front of mind):
-//   - Document state: what the app is ABOUT (the text).
-//   - View state: how you're LOOKING at it (client size).
-//   - Platform state: what the OS owns (HWND, DC, menu) -- lives in `win`,
-//     never here.
+// The app layer: document state and reactions to OS events. Safe Rust only;
+// handlers mutate state and return Effects, which the floor executes.
 
 #![forbid(unsafe_code)]
 
-// ----------------------------------------------------------------------------
-// Per-window state. The window is a pure function of this.
 #[derive(Debug, Default)]
 pub struct AppState {
     pub document: String,
@@ -31,14 +15,11 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// What the title bar should read right now: filename + dirty star.
-    /// The title is a pure function of state; the floor displays it.
-    /// Owned UTF-16 summary of the document for the floor's painter.
-    /// Part of the airlock contract: owned data crosses every boundary.
     pub fn document_utf16(&self) -> Vec<u16> {
         self.document.encode_utf16().collect()
     }
 
+    /// "{*}{filename} — Rusty NotePad", or Untitled when no filename.
     pub fn title(&self) -> String {
         let file = self.file_name.as_deref().unwrap_or("Untitled");
         let star = if self.dirty { "*" } else { "" };
@@ -46,9 +27,7 @@ impl AppState {
     }
 }
 
-// ----------------------------------------------------------------------------
-// Commands: the app's chosen IDs for menu items. The floor renders the menu
-// with these IDs and routes WM_COMMAND's low word here.
+// Menu command IDs, shared with the floor's WM_COMMAND routing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     FileNew,
@@ -81,12 +60,10 @@ impl Command {
     }
 }
 
-// ----------------------------------------------------------------------------
-// The menu, declared as data. The floor walks this tree with AppendMenuW --
-// the app knows WHAT the menu says, the floor knows HOW it becomes Win32.
+// The menu as data; `command: None` is a separator.
 pub struct MenuItem {
     pub label: &'static str,
-    pub command: Option<Command>, // None = separator
+    pub command: Option<Command>,
 }
 
 pub struct Menu {
@@ -101,50 +78,32 @@ pub const MENU: &[Menu] = &[
             MenuItem { label: "&New", command: Some(Command::FileNew) },
             MenuItem { label: "&Open", command: Some(Command::FileOpen) },
             MenuItem { label: "&Save", command: Some(Command::FileSave) },
-            MenuItem { label: "", command: None }, // separator
+            MenuItem { label: "", command: None },
             MenuItem { label: "E&xit", command: Some(Command::Exit) },
         ],
     },
-    Menu {
-        label: "&Edit",
-        items: &[],
-    },
-    Menu {
-        label: "&Format",
-        items: &[],
-    },
-    Menu {
-        label: "&View",
-        items: &[],
-    },
+    Menu { label: "&Edit", items: &[] },
+    Menu { label: "&Format", items: &[] },
+    Menu { label: "&View", items: &[] },
     Menu {
         label: "&Help",
         items: &[MenuItem { label: "&About", command: Some(Command::About) }],
     },
 ];
 
-// ----------------------------------------------------------------------------
-// Effects: intentions the app hands back for the floor to execute.
-// The app decides; the floor acts. No app code draws; no floor code decides.
+// Intentions for the floor to execute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
     /// State changed: retitle and repaint.
     Changed,
-    /// Nothing state-visible happened (e.g. swallowed command, ignored key).
     Nothing,
-    /// Ask "discard unsaved changes?" before quitting (dirty Exit).
+    /// Dirty Exit: ask before discarding.
     ConfirmDiscard,
-    /// Show the About box.
     About,
-    /// Quit the message loop (PostQuitMessage).
     Quit,
 }
 
-// ----------------------------------------------------------------------------
-// Handlers: pure state + effect. One function per message family, so each
 pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
-// stays small and each is directly testable.
-
     match command {
         Command::FileNew => {
             s.document.clear();
@@ -153,7 +112,7 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
             Effect::Changed
         }
         Command::FileOpen => {
-            // Roadmap item 4 (real dialogs) will replace the fixed path.
+            // TODO(4): real file dialogs; fixed path until then.
             s.document = std::fs::read_to_string("rusty-notes.txt").unwrap_or_default();
             s.file_name = Some("rusty-notes.txt".to_string());
             s.dirty = false;
@@ -182,7 +141,7 @@ pub fn handle_char(s: &mut AppState, ch: char) -> Effect {
             s.document.pop();
         }
         '\r' => s.document.push('\n'),
-        // NUL, bell, ESC: not document text; ignore without dirtying.
+        // NUL, bell, ESC: not document text.
         '\0' | '\u{7}' | '\u{1b}' => {}
         _ => s.document.push(ch),
     }
@@ -197,16 +156,10 @@ pub fn handle_char(s: &mut AppState, ch: char) -> Effect {
 pub fn handle_resize(s: &mut AppState, width: i32, height: i32) -> Effect {
     s.width = width;
     s.height = height;
-    // CS_HREDRAW|CS_VREDRAW on the class forces the full repaint; no
-    // InvalidateRect needed here. (The old software renderer had to
-    // reallocate its whole DIB backbuffer on every resize -- one of the
-    // quiet costs of the handmade approach.)
+    // No repaint needed: CS_HREDRAW|CS_VREDRAW forces one.
     Effect::Nothing
 }
 
-// ============================================================================
-// Tests: the state machine runs with no OS attached.
-// ============================================================================
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,11 +1,10 @@
-// ============================================================================
-// rusty-notepad -- src/bin/main.rs -- the bootstrap.
-// ============================================================================
+// src/bin/main.rs
 //
-// The whole binary: instantiate state, hand it to the floor, pump until the
-// OS says stop. No Win32 names appear here -- the floor (crate::win) is the
-// only tree that touches the OS, and the app layer (crate::app) is the only
-// tree that decides anything.
+// The binary entry point. All the real work lives in the library:
+// `win::run` registers the window class, creates the window (parking the
+// app state + D2D renderer for the WndProc), installs the menu, and pumps
+// messages until WM_QUIT. Returning `rusty_notepad::Result` from `main`
+// makes any setup error print via `Debug` and set a nonzero exit code.
 
 use rusty_notepad::win;
 

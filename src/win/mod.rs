@@ -1,22 +1,6 @@
-// ============================================================================
-// rusty-notepad -- src/win/mod.rs -- the floor.
-// ============================================================================
+// src/win/mod.rs
 //
-// The ONLY module tree allowed to name windows::Win32. Everything above --
-// bin/main.rs and the app layer -- is safe Rust by construction.
-//
-// Modules:
-//   airlock  -- the WndProc: unsafe boundary + safe per-message dispatch
-//   d2d      -- the Direct2D/DirectWrite renderer -- THE rendering floor.
-//               (Declared 0.3.0: no lower than D2D/DWrite for pixels; GDI
-//               survives only as the windowing model underneath -- WM_PAINT,
-//               update regions, ValidateRect -- which no HWND app escapes.)
-//   menu     -- renders app::MENU (a declarative tree) with AppendMenuW
-//
-// The airlock pattern (full commentary in win32-boilerplate): WndProc is the
-// one place the floor reaches up into app code. Handlers return Result;
-// failures are logged, then DefWindowProcW runs. Never hold a state reference
-// across a call that might pump messages (MessageBoxW does!).
+// The Win32 floor: class registration, window creation, message pump.
 
 mod airlock;
 mod d2d;
@@ -32,8 +16,6 @@ use windows::Win32::{
 
 use crate::app;
 
-// ----------------------------------------------------------------------------
-// Class registration + window creation + the pump. This is what main() calls.
 pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
     let hinstance = unsafe { GetModuleHandleW(None)? };
 
@@ -45,15 +27,11 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
         hInstance: hinstance.into(),
         hCursor: unsafe { LoadCursorW(None, wm::IDC_ARROW)? },
         hbrBackground: HBRUSH::default(), // we paint everything
-        lpszClassName: class_name,        // 'static because w! makes &'static str
+        lpszClassName: class_name,
         ..Default::default()
     };
     unsafe { wm::RegisterClassExW(&wcex) };
 
-    // App state (safe, in app.rs) and the D2D renderer (floor) travel
-    // together in one box, smuggled through CreateWindowExW's lpparam and
-    // parked at WM_NCCREATE. The renderer is floor-owned platform state;
-    // the app layer never sees it.
     let bundle = Box::new(airlock::WindowBundle {
         state: app::AppState::default(),
         renderer: d2d::D2dRenderer::new().expect("D2D factories"),
@@ -65,22 +43,26 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
             class_name,
             &HSTRING::from(window_title),
             wm::WINDOW_STYLE(wm::WS_OVERLAPPEDWINDOW.0 | wm::WS_VISIBLE.0),
-            wm::CW_USEDEFAULT, wm::CW_USEDEFAULT, width, height,
-            None, None,
+            wm::CW_USEDEFAULT,
+            wm::CW_USEDEFAULT,
+            width,
+            height,
+            None,
+            None,
             Some(hinstance.into()),
-            Some(Box::into_raw(bundle).cast()), // smuggled to WM_NCCREATE
+            // Reclaimed at WM_NCCREATE, which parks it in GWLP_USERDATA.
+            Some(Box::into_raw(bundle).cast()),
         )?
     };
 
     menu::install(hwnd)?;
 
-    // Message loop. `<= 0` matters: GetMessageW returns -1 on error, and
-    // treating -1 as "keep going" spins the loop hot forever.
+    // `<= 0`: 0 = WM_QUIT; -1 = error (treating -1 as "keep going" spins hot).
     let mut msg = wm::MSG::default();
     loop {
         let r = unsafe { wm::GetMessageW(&mut msg, None, 0, 0) };
         if r.0 <= 0 {
-            break; // 0 = WM_QUIT (clean); -1 = error (never spin)
+            break;
         }
         let _ = unsafe { wm::TranslateMessage(&msg) };
         unsafe { wm::DispatchMessageW(&msg) };
