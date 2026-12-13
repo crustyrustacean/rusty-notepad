@@ -16,11 +16,12 @@ use windows::Win32::{
         CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, KillTimer, MB_ICONWARNING,
         MB_OK, MB_YESNO, MessageBoxW, PostQuitMessage, SetTimer, SetWindowLongPtrW,
         SetWindowTextW, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_KILLFOCUS, WM_KEYDOWN,
-        WM_LBUTTONDOWN,
+        WM_CAPTURECHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
         WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER,
         IDYES,
     },
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::core::{HSTRING, Result, w};
 
 use super::d2d::{self, D2dRenderer};
@@ -32,6 +33,8 @@ pub struct WindowBundle {
     /// Presentation-only: whether the caret is drawn this frame.
     pub caret_visible: bool,
     pub focused: bool,
+    /// A left-button drag is in progress, extending the selection.
+    pub selecting: bool,
 }
 
 const CARET_TIMER_ID: usize = 1;
@@ -167,23 +170,52 @@ fn wndproc_inner(
             Ok(LRESULT(0))
         }
 
-        WM_LBUTTONDOWN => {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             // Clicking the client area also takes keyboard focus.
             let _ = unsafe { SetFocus(Some(hwnd)) };
+            let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+            let hit = hit_test(bundle_ptr, lparam);
             let b = unsafe { &mut *bundle_ptr };
-            let px = (lparam.0 & 0xFFFF) as u16 as i32;
-            let py = ((lparam.0 >> 16) & 0xFFFF) as u16 as i32;
-            let (dpi_x, dpi_y) = b.renderer.dpi();
-            let x = px as f32 * 96.0 / dpi_x;
-            let y = py as f32 * 96.0 / dpi_y;
-            if let Some(utf16) = b.renderer.hit_test(x, y, b.state.scroll_y) {
-                let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-                b.state.set_caret_utf16(utf16 as usize, extend);
-                b.state.goal_x = None;
-
-                b.caret_visible = true;
-                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            if let Some(utf16) = hit {
+                // A double-click reports the second press as its own message.
+                let index = app::char_index_at(&b.state, utf16 as usize);
+                let effect = if msg == WM_LBUTTONDBLCLK {
+                    app::handle_double_click(&mut b.state, index)
+                } else {
+                    app::handle_click(&mut b.state, index, extend)
+                };
+                finish_caret_move(hwnd, b, effect);
             }
+            b.selecting = true;
+            // Capture so the drag continues when the pointer leaves the
+            // window, and so the matching BUTTONUP reaches us regardless.
+            let _ = unsafe { SetCapture(hwnd) };
+            Ok(LRESULT(0))
+        }
+
+        WM_MOUSEMOVE => {
+            let b = unsafe { &mut *bundle_ptr };
+            if b.selecting && let Some(utf16) = hit_test(bundle_ptr, lparam) {
+                let index = app::char_index_at(&b.state, utf16 as usize);
+                let effect = app::handle_drag(&mut b.state, index);
+                finish_caret_move(hwnd, b, effect);
+            }
+            Ok(LRESULT(0))
+        }
+
+        WM_LBUTTONUP => {
+            let b = unsafe { &mut *bundle_ptr };
+            if b.selecting {
+                b.selecting = false;
+                let _ = unsafe { ReleaseCapture() };
+            }
+            Ok(LRESULT(0))
+        }
+
+        WM_CAPTURECHANGED => {
+            // Capture was taken away (another window, a menu); end the drag.
+            let b = unsafe { &mut *bundle_ptr };
+            b.selecting = false;
             Ok(LRESULT(0))
         }
 
@@ -282,6 +314,30 @@ fn move_vertical(b: &mut WindowBundle, up: bool, extend: bool) -> Effect {
     app::vertical_moved(&mut b.state, goal_x, landed_y, landed_h)
 }
 use super::clipboard;
+
+/// Client-area pixel coordinates of a mouse message, as DIPs.
+fn client_dips(bundle_ptr: *mut WindowBundle, lparam: LPARAM) -> (f32, f32) {
+    let px = (lparam.0 & 0xFFFF) as u16 as i32;
+    let py = ((lparam.0 >> 16) & 0xFFFF) as u16 as i32;
+    // SAFETY: `bundle_ptr` is valid for the duration of a WndProc call.
+    let (dpi_x, dpi_y) = unsafe { (*bundle_ptr).renderer.dpi() };
+    (px as f32 * 96.0 / dpi_x, py as f32 * 96.0 / dpi_y)
+}
+
+/// The text position under a mouse message, in UTF-16 units.
+fn hit_test(bundle_ptr: *mut WindowBundle, lparam: LPARAM) -> Option<u32> {
+    let (x, y) = client_dips(bundle_ptr, lparam);
+    // SAFETY: `bundle_ptr` is valid for the duration of a WndProc call.
+    let b = unsafe { &*bundle_ptr };
+    b.renderer.hit_test(x, y, b.state.scroll_y)
+}
+
+/// Applies a caret/selection move: make the caret visible and repaint.
+fn finish_caret_move(hwnd: HWND, b: &mut WindowBundle, effect: Effect) {
+    debug_assert!(matches!(effect, Effect::CaretMoved | Effect::Changed));
+    b.caret_visible = true;
+    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+}
 
 fn dispatch_command(hwnd: HWND, b: &mut WindowBundle, command: Command) -> (Effect, String) {
     // Paste needs the clipboard's text before the app can act, and

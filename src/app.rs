@@ -586,6 +586,95 @@ pub fn handle_resize(s: &mut AppState, width: i32, height: i32) -> Effect {
     Effect::Nothing
 }
 
+/// The word containing the char at `index`, as a char range.
+///
+/// A "word" is a run of one kind of character: alphanumeric (Unicode
+/// aware), or any other non-whitespace, or a single whitespace char.
+///
+/// `index` is a caret position, not a character. A click on the right
+/// half of a word's last letter reports the position just past the
+/// word, so a position that sits on whitespace directly after a word
+/// selects that word.
+pub fn word_bounds(text: &str, index: usize) -> std::ops::Range<usize> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return 0..0;
+    }
+    let mut index = index.min(chars.len() - 1);
+    if index > 0 && chars[index].is_whitespace() && !chars[index - 1].is_whitespace() {
+        index -= 1;
+    }
+    let class = |c: char| WordClass::of(c);
+    let kind = class(chars[index]);
+    let mut start = index;
+    while start > 0 && class(chars[start - 1]) == kind {
+        start -= 1;
+    }
+    let mut end = index + 1;
+    while end < chars.len() && class(chars[end]) == kind {
+        end += 1;
+    }
+    start..end
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WordClass {
+    Alphanumeric,
+    Whitespace,
+    Other,
+}
+
+impl WordClass {
+    fn of(c: char) -> Self {
+        if c.is_alphanumeric() {
+            Self::Alphanumeric
+        } else if c.is_whitespace() {
+            Self::Whitespace
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// A mouse click at char `index`. With Shift it extends the selection.
+pub fn handle_click(s: &mut AppState, index: usize, extend: bool) -> Effect {
+    s.move_caret(index, extend);
+    s.goal_x = None;
+    Effect::CaretMoved
+}
+
+/// The mouse moved to char `index` with the button held: the selection
+/// runs from the anchor (where the press happened) to here.
+pub fn handle_drag(s: &mut AppState, index: usize) -> Effect {
+    s.move_caret(index, true);
+    s.goal_x = None;
+    Effect::CaretMoved
+}
+
+/// A double-click at char `index`: select the word there.
+pub fn handle_double_click(s: &mut AppState, index: usize) -> Effect {
+    let word = word_bounds(&s.document, index);
+    s.caret = word.end;
+    s.anchor = word.start;
+    s.goal_x = None;
+    Effect::CaretMoved
+}
+
+/// The char index for a UTF-16 text position, as DirectWrite reports
+/// one. A position inside a surrogate pair rounds down to the char.
+pub fn char_index_at(s: &AppState, utf16: usize) -> usize {
+    let mut units = 0usize;
+    let mut chars = 0usize;
+    for c in s.document.chars() {
+        if units + c.len_utf16() > utf16 {
+            break;
+        }
+        units += c.len_utf16();
+        chars += 1;
+    }
+    chars
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1625,5 +1714,128 @@ mod tests {
     fn paste_clean_is_ctrl_shift_v() {
         assert_eq!(Command::PasteClean.accel(), Some(('V', true, true)));
         assert_eq!(Command::PasteClean.id(), 204);
+    }
+
+    // ---- word selection ---------------------------------------------------
+
+    /// Selects the word under `index`, as a char range.
+    #[test]
+    fn word_bounds_selects_a_word() {
+        assert_eq!(word_bounds("one two three", 5), 4..7);
+    }
+
+    /// The index just past a word still selects it.
+    #[test]
+    fn word_bounds_index_at_the_end_of_a_word() {
+        assert_eq!(word_bounds("one two three", 7), 4..7);
+    }
+
+    /// A run of punctuation is a unit.
+    #[test]
+    fn word_bounds_selects_punctuation_runs() {
+        assert_eq!(word_bounds("a -> b", 3), 2..4);
+    }
+
+    /// A run of whitespace is a unit, except at its first char, which a
+    /// click at the trailing edge of the word before also produces. That
+    /// position selects the word; see `word_bounds`.
+    #[test]
+    fn word_bounds_selects_a_whitespace_run() {
+        assert_eq!(word_bounds("a    b", 3), 1..5);
+        assert_eq!(word_bounds("a\n\nb", 2), 1..3);
+        assert_eq!(word_bounds("a\n\nb", 1), 0..1);
+    }
+
+    /// Word characters are Unicode-aware.
+    #[test]
+    fn word_bounds_is_unicode_aware() {
+        assert_eq!(word_bounds("un caf\u{00E9}!", 4), 3..7);
+    }
+
+    /// An emoji is one char and its own unit.
+    #[test]
+    fn word_bounds_treats_an_emoji_as_one_char() {
+        assert_eq!(word_bounds("a \u{1F600} b", 3), 2..3);
+    }
+
+    /// Out-of-range and empty inputs clamp instead of panicking. An
+    /// index past the end lands in the last word, which is "abc" whole.
+    #[test]
+    fn word_bounds_clamps() {
+        assert_eq!(word_bounds("", 0), 0..0);
+        assert_eq!(word_bounds("abc", 99), 0..3);
+        assert_eq!(word_bounds("ab cd", 99), 3..5);
+    }
+
+    // ---- mouse selection --------------------------------------------------
+
+    /// A click puts the caret there and clears any selection.
+    #[test]
+    fn click_moves_caret_and_clears_selection() {
+        let mut s = doc("hello world", 11);
+        s.anchor = 0;
+        handle_click(&mut s, 6, false);
+        assert_eq!((s.caret, s.anchor), (6, 6));
+        assert_eq!(s.selection(), None);
+    }
+
+    /// Shift+click extends the selection from the anchor.
+    #[test]
+    fn shift_click_extends_selection() {
+        let mut s = doc("hello world", 0);
+        handle_click(&mut s, 5, true);
+        assert_eq!(s.selection(), Some(0..5));
+        handle_click(&mut s, 8, true);
+        assert_eq!(s.selection(), Some(0..8));
+    }
+
+    /// Dragging with the button held extends the selection, anchored
+    /// where the drag began.
+    #[test]
+    fn drag_extends_selection_from_the_press_point() {
+        let mut s = doc("hello world", 0);
+        handle_click(&mut s, 2, false);
+        handle_drag(&mut s, 7);
+        assert_eq!(s.selection(), Some(2..7));
+        handle_drag(&mut s, 1);
+        assert_eq!(s.selection(), Some(1..2));
+    }
+
+    /// A drag that ends where it began leaves no selection.
+    #[test]
+    fn drag_back_to_the_start_collapses() {
+        let mut s = doc("hello world", 0);
+        handle_click(&mut s, 2, false);
+        handle_drag(&mut s, 7);
+        handle_drag(&mut s, 2);
+        assert_eq!(s.selection(), None);
+    }
+
+    /// Double-click selects the word under the caret.
+    #[test]
+    fn double_click_selects_the_word() {
+        let mut s = doc("one two three", 0);
+        handle_double_click(&mut s, 5);
+        assert_eq!(s.selection(), Some(4..7));
+        assert_eq!(s.selected_text(), "two");
+    }
+
+    /// Double-click at the trailing edge of a word selects that word.
+    #[test]
+    fn double_click_at_a_word_edge_selects_the_word() {
+        let mut s = doc("one two three", 0);
+        handle_double_click(&mut s, 7);
+        assert_eq!(s.selection(), Some(4..7));
+    }
+
+    /// UTF-16 text position -> char index. Surrogate pairs count once.
+    #[test]
+    fn char_index_at_converts_utf16_positions() {
+        let s = doc("a\u{1F600}b", 0);
+        assert_eq!(char_index_at(&s, 0), 0);
+        assert_eq!(char_index_at(&s, 1), 1); // inside the pair lands before it
+        assert_eq!(char_index_at(&s, 3), 2);
+        assert_eq!(char_index_at(&s, 4), 3);
+        assert_eq!(char_index_at(&s, 99), 3);
     }
 }

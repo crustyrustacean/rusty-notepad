@@ -32,7 +32,7 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
     let class_name = w!("RustyNotePad");
     let wcex = wm::WNDCLASSEXW {
         cbSize: std::mem::size_of::<wm::WNDCLASSEXW>() as u32,
-        style: wm::WNDCLASS_STYLES(wm::CS_HREDRAW.0 | wm::CS_VREDRAW.0),
+        style: wm::WNDCLASS_STYLES(wm::CS_HREDRAW.0 | wm::CS_VREDRAW.0 | wm::CS_DBLCLKS.0),
         lpfnWndProc: Some(airlock::wndproc),
         hInstance: hinstance.into(),
         hCursor: unsafe { LoadCursorW(None, wm::IDC_ARROW)? },
@@ -47,6 +47,7 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
         renderer: d2d::D2dRenderer::new().expect("D2D factories"),
         caret_visible: true,
         focused: false,
+        selecting: false,
     });
 
     let hwnd = unsafe {
