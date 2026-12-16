@@ -239,6 +239,10 @@ In the order the need will be felt (✓ = shipped):
    scaled once its DPI is known; `WM_DPICHANGED` rebuilds the target. The
    smoke harness is DPI-aware as well and runs on a 125% desktop, which is
    how the original "process is DPI-unaware" bug was caught ([PAIN] #29).
+   Verified at a single scale: the cross-monitor *transition* (a window
+   dragged from a 100% display to a 150% one) has not been exercised -
+   one monitor here - so `WM_DPICHANGED` is correct by reading, not by
+   observation. If you have two, that's the check to run.
 7. ✓ **D2D/DirectWrite** — GPU-accelerated paint, real font shaping,
    replacing the GDI arm. Also **declared the rendering floor**: no lower
    than D2D/DWrite for pixels. (GDI renderer deleted; the lesson lives in
