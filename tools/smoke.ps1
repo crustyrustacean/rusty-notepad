@@ -82,13 +82,33 @@ function Px($h, $dips) { return [int][Math]::Round($dips * (Scale $h)) }
 # The bounding box of everything non-paper in the top-left of the client
 # area: where the app's text actually starts, measured on the frame rather
 # than assumed. Returns @{ X; Y; W; H }, or $null if the frame is blank.
+# The palette the app SHOULD paint, read from the same registry key the
+# app reads (win/theme.rs), so the harness is honest on a dark desktop. The
+# values are the app's own LIGHT / DARK constants (app.rs); if either
+# changes, this table must too. High Contrast is not modelled: the harness
+# asserts against the light/dark palettes only.
+$script:Palette = @{ Paper = @(255, 255, 255); Ink = @(0, 0, 0); Selection = @(153, 194, 237) }
+$appsLight = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' `
+  -Name AppsUseLightTheme -ErrorAction SilentlyContinue
+if ($appsLight -and $appsLight.AppsUseLightTheme -eq 0) {
+  $script:Palette = @{ Paper = @(32, 32, 32); Ink = @(240, 240, 240); Selection = @(38, 79, 120) }
+}
+function Pixel-IsPaper($bmp, $x, $y, $paper) {
+  if ($null -eq $paper) { $paper = $script:Palette.Paper }
+  $c = $bmp.GetPixel($x, $y); $p = $paper
+  return ([Math]::Abs($c.R - $p[0]) -le 6 -and [Math]::Abs($c.G - $p[1]) -le 6 -and [Math]::Abs($c.B - $p[2]) -le 6)
+}
+function Pixel-IsInk($bmp, $x, $y) {
+  $c = $bmp.GetPixel($x, $y); $i = $script:Palette.Ink
+  return ([Math]::Abs($c.R - $i[0]) -le 6 -and [Math]::Abs($c.G - $i[1]) -le 6 -and [Math]::Abs($c.B - $i[2]) -le 6)
+}
 function Text-Origin($bmp) {
   $x0 = -1; $y0 = -1; $x1 = -1; $y1 = -1
   $w = [Math]::Min($bmp.Width, 200); $h = [Math]::Min($bmp.Height, 60)
   for ($y = 0; $y -lt $h; $y++) {
     for ($x = 0; $x -lt $w; $x++) {
       $c = $bmp.GetPixel($x, $y)
-      if (-not ($c.R -gt 240 -and $c.G -gt 240 -and $c.B -gt 240)) {
+      if (-not (Pixel-IsPaper $bmp $x $y)) {
         if ($y0 -lt 0) { $y0 = $y }; $y1 = $y
         if ($x0 -lt 0 -or $x -lt $x0) { $x0 = $x }; if ($x -gt $x1) { $x1 = $x }
       }
@@ -270,19 +290,22 @@ function Shot($h, $name) {
 # arithmetic way - GetWindowRect minus ClientToScreen - was wrong by the
 # frame on the first run and is exactly the "right for the wrong reason"
 # trap the boilerplate README warns about.)
-function Shot-Client($h, $name) {
+# `$paper`: the colour the client area is expected to be, or the palette's
+# default. Scenario-Theme flips the theme underneath the app and passes the
+# colour it expects for each capture.
+function Shot-Client($h, $name, $paper) {
   New-Item -ItemType Directory -Force -Path $ShotDir | Out-Null
   $w = New-Object S+RECT; [S]::GetWindowRect($h, [ref]$w) | Out-Null
   $bmp = New-Object System.Drawing.Bitmap ($w.R - $w.L), ($w.B - $w.T)
   $g = [System.Drawing.Graphics]::FromImage($bmp); $hdc = $g.GetHdc()
   [S]::PrintWindow($h, $hdc, 2) | Out-Null; $g.ReleaseHdc($hdc); $g.Dispose()
-  # The paper is the big white rectangle D2D clears. Find it in two steps,
-  # because the MENU BAR is white too in the light theme: scan a middle
+  # The paper is the big paper-coloured rectangle D2D clears. Find it in
+  # two steps, because the MENU BAR is the same colour in the light theme: scan a middle
   # COLUMN for white runs and keep the TALLEST (the client area is far taller
   # than the menu), then scan a row inside that run for the horizontal bounds.
   # The window frame is never white, so the run's ends are the paper's edges.
   $midX = [int]($bmp.Width / 2)
-  $isWhite = { param($x, $y) $c = $bmp.GetPixel($x, $y); return ($c.R -gt 240 -and $c.G -gt 240 -and $c.B -gt 240) }
+  $isWhite = { param($x, $y) Pixel-IsPaper $bmp $x $y $paper }
   $top = -1; $bottom = -1; $runStart = -1; $best = 0
   for ($y = 0; $y -lt $bmp.Height; $y++) {
     if (& $isWhite $midX $y) { if ($runStart -lt 0) { $runStart = $y } }
@@ -292,7 +315,7 @@ function Shot-Client($h, $name) {
     }
   }
   if ($runStart -ge 0 -and ($bmp.Height - $runStart) -gt $best) { $top = $runStart; $bottom = $bmp.Height - 1 }
-  if ($top -lt 0) { $bmp.Dispose(); throw "no paper (white client area) found in the window capture" }
+  if ($top -lt 0) { $bmp.Dispose(); throw "no paper (client area of the expected colour) found in the window capture" }
   $row = [int](($top + $bottom) / 2)
   $left = -1; $right = -1
   for ($x = 0; $x -lt $bmp.Width; $x++) { if (& $isWhite $x $row) { if ($left -lt 0) { $left = $x }; $right = $x } }
@@ -307,6 +330,11 @@ function Pixel-Is($bmp, $x, $y, $r, $g, $b, $tol) {
   return ([Math]::Abs($c.R - $r) -le $tol -and [Math]::Abs($c.G - $g) -le $tol -and [Math]::Abs($c.B - $b) -le $tol)
 }
 # Counts the pixels of a colour inside a rectangle: a fast "is it painted".
+function Count-Pixels-Ink($bmp, $x0, $y0, $x1, $y1) {
+  $n = 0
+  for ($x = $x0; $x -lt $x1; $x++) { for ($y = $y0; $y -lt $y1; $y++) { if (Pixel-IsInk $bmp $x $y) { $n++ } } }
+  return $n
+}
 function Count-Pixels($bmp, $x0, $y0, $x1, $y1, $r, $g, $b, $tol) {
   $n = 0
   for ($x = $x0; $x -lt $x1; $x++) { for ($y = $y0; $y -lt $y1; $y++) { if (Pixel-Is $bmp $x $y $r $g $b $tol) { $n++ } } }
@@ -385,7 +413,7 @@ function Scenario-TypingAndCaret {
   # NEVER drawn fails honestly after the bound.
   $m = Px $h 8            # MARGIN, scaled
   $lineH = Px $h 18.7     # one line of Consolas 16
-  $caret = $false; $detail = "no frame showed a solid black caret bar"; $bmp = $null; $o = $null
+  $caret = $false; $detail = "no frame showed a solid ink-coloured caret bar"; $bmp = $null; $o = $null
   foreach ($try in 1..6) {
     if ($bmp) { $bmp.Dispose() }
     $bmp = Shot-Client $h "caret-typed"
@@ -396,7 +424,7 @@ function Scenario-TypingAndCaret {
     # columns - the box spans "ab" plus the caret, so the bar is in there.
     foreach ($x in $m..($m + (Px $h 40))) {
       $solid = $true
-      for ($y = $o.Y; $y -lt ($o.Y + $o.H); $y++) { if (-not (Pixel-Is $bmp $x $y 0 0 0 40)) { $solid = $false; break } }
+      for ($y = $o.Y; $y -lt ($o.Y + $o.H); $y++) { if (-not (Pixel-IsInk $bmp $x $y)) { $solid = $false; break } }
       if ($solid) { $caret = $true; $detail = "x=$x solid for $($o.H) rows (frame $try)"; break }
     }
     if ($caret) { break }
@@ -409,7 +437,7 @@ function Scenario-TypingAndCaret {
   # at 96 and be stretched: the ink would land at ~8 px regardless of scale.
   Check "text starts at the scaled margin (DPI-aware)" ([Math]::Abs($o.X - $m) -le 4 -and [Math]::Abs($o.Y - $m) -le 4) "ink at ($($o.X),$($o.Y)), expected ~($m,$m) at scale $(Scale $h)"
   # The glyphs "ab": ink in the columns before the caret. Count near-black.
-  $ink = Count-Pixels $bmp $o.X $o.Y ($o.X + $o.W - 3) ($o.Y + $o.H) 0 0 0 90
+  $ink = Count-Pixels-Ink $bmp $o.X $o.Y ($o.X + $o.W - 3) ($o.Y + $o.H)
   Check "typed text is drawn" ($ink -gt 15) "only $ink ink pixels under the glyphs (origin $($o.X),$($o.Y) $($o.W)x$($o.H))"
   $bmp.Dispose()
   Stop-App
@@ -424,14 +452,14 @@ function Scenario-SelectionHighlight {
   Cmd $h SelectAll
   Start-Sleep -Milliseconds 300
   $bmp = Shot-Client $h "selection"
-  # HIGHLIGHT is (0.60, 0.76, 0.93) -> about (153, 194, 237). The selection
-  # backs the whole first line, margin to the caret. Find the ink's box and
-  # require that box to be mostly highlight: glyphs punch holes, so "well
-  # over half lit", never "all lit".
+  # The selection backs the whole first line, margin to the caret. Find
+  # the ink's box and require that box to be mostly selection-coloured:
+  # glyphs punch holes, so "well over half lit", never "all lit".
   $o = Text-Origin $bmp
   Check "something is drawn" ($null -ne $o) "the client area is blank"
   if ($null -eq $o) { $bmp.Dispose(); Stop-App; return }
-  $lit = Count-Pixels $bmp $o.X $o.Y ($o.X + $o.W) ($o.Y + $o.H) 153 194 237 14
+  $sel = $script:Palette.Selection
+  $lit = Count-Pixels $bmp $o.X $o.Y ($o.X + $o.W) ($o.Y + $o.H) $sel[0] $sel[1] $sel[2] 14
   $area = $o.W * $o.H
   Check "highlight behind the selected text" ($lit -gt $area * 0.4) "only $lit of $area highlighted pixels in the text box"
   $bmp.Dispose()
@@ -637,6 +665,82 @@ function Scenario-CleanClose {
   if ($p.HasExited) { $script:p = $null } else { Stop-App }
 }
 
+# ---- theme ----------------------------------------------------------------
+# The palette follows the user's "app mode" setting, live. Reads the same
+# registry key the app does; restores it. The flip is announced exactly as
+# Windows announces it: WM_SETTINGCHANGE / "ImmersiveColorSet" broadcast to
+# every top-level window.
+$Personalize = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+function Broadcast-ThemeChange {
+  Add-Type -Namespace W -Name N -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, string l, uint f, uint t, out IntPtr r);' -ErrorAction SilentlyContinue
+  $out = [IntPtr]::Zero
+  [W.N]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [IntPtr]::Zero, "ImmersiveColorSet", 2, 3000, [ref]$out) | Out-Null
+}
+function Set-AppMode($light) {
+  Set-ItemProperty $Personalize -Name AppsUseLightTheme -Value ([int]$light)
+  Broadcast-ThemeChange
+  Start-Sleep -Milliseconds 400
+}
+function Paper-Colour($h, $name, $expect) {
+  $bmp = Shot-Client $h $name $expect
+  $c = $bmp.GetPixel([int]($bmp.Width / 2), [int]($bmp.Height / 2))
+  $bmp.Dispose(); return $c
+}
+# The colour of the window's title bar, from a PrintWindow capture of the
+# whole window (frame included). Sampled right of the icon and left of the
+# caption buttons, a few rows down from the top edge: never on text.
+function Titlebar-Luma($h) {
+  $r = New-Object S+RECT; [S]::GetWindowRect($h, [ref]$r) | Out-Null
+  $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
+  $g = [System.Drawing.Graphics]::FromImage($bmp); $hdc = $g.GetHdc()
+  [S]::PrintWindow($h, $hdc, 2) | Out-Null; $g.ReleaseHdc($hdc); $g.Dispose()
+  $x = [int](($r.R - $r.L) * 0.6); $y = 12
+  $c = $bmp.GetPixel($x, $y); $bmp.Dispose()
+  return (0.2126 * $c.R + 0.7152 * $c.G + 0.0722 * $c.B) / 255.0
+}
+function Scenario-Theme {
+  "theme: the palette follows the user's app mode, live"
+  $orig = (Get-ItemProperty $Personalize -Name AppsUseLightTheme -ErrorAction SilentlyContinue).AppsUseLightTheme
+  if ($null -eq $orig) { "  skip  AppsUseLightTheme is not set on this machine"; return }
+  $h = $null
+  try {
+    $start = if ($orig -eq 1) { 1 } else { 0 }  # the mode the palette table below expects
+    Set-AppMode $start
+    $h = Start-App
+    $c = Paper-Colour $h "theme-start" $script:Palette.Paper
+    $p = $script:Palette.Paper
+    $ok = ([Math]::Abs($c.R - $p[0]) -le 6 -and [Math]::Abs($c.G - $p[1]) -le 6 -and [Math]::Abs($c.B - $p[2]) -le 6)
+    Check "starts in the current app mode (paper $($c.R),$($c.G),$($c.B))" $ok "expected $($p[0]),$($p[1]),$($p[2])"
+    # The chrome follows the palette: dark paper, dark title bar. The hint
+    # goes out before the window is shown, so the first frame is right.
+    $tb = Titlebar-Luma $h
+    $darkPaper = ((0.2126 * $p[0] + 0.7152 * $p[1] + 0.0722 * $p[2]) / 255.0) -lt 0.5
+    Check "the title bar matches the palette at start (luma $([math]::Round($tb, 2)))" (($tb -lt 0.5) -eq $darkPaper) "title bar luma $([math]::Round($tb, 2)) for a paper that is $(if ($darkPaper) { 'dark' } else { 'light' })"
+    # Flip to the OTHER mode while the window is open: no restart, the
+    # WM_SETTINGCHANGE arm re-reads and repaints.
+    $other = if ($orig -eq 1) { 0 } else { 1 }
+    Set-AppMode $other
+    $q = if ($other -eq 1) { @(255, 255, 255) } else { @(32, 32, 32) }
+    $c = Paper-Colour $h "theme-flipped" $q
+    $ok = ([Math]::Abs($c.R - $q[0]) -le 6 -and [Math]::Abs($c.G - $q[1]) -le 6 -and [Math]::Abs($c.B - $q[2]) -le 6)
+    Check "a live flip re-themes the open window (paper $($c.R),$($c.G),$($c.B))" $ok "expected $($q[0]),$($q[1]),$($q[2])"
+    # [PAIN] #38: the hint is a boolean and BOTH values must be sent. A
+    # dark -> light flip that only ever set dark chrome would leave the
+    # title bar dark over light paper.
+    $tb = Titlebar-Luma $h
+    $darkPaper = ((0.2126 * $q[0] + 0.7152 * $q[1] + 0.0722 * $q[2]) / 255.0) -lt 0.5
+    Check "the title bar follows the flip (luma $([math]::Round($tb, 2)))" (($tb -lt 0.5) -eq $darkPaper) "title bar luma $([math]::Round($tb, 2)) for a paper that is $(if ($darkPaper) { 'dark' } else { 'light' })"
+    Set-AppMode $orig
+    $c = Paper-Colour $h "theme-restored" $script:Palette.Paper
+    $ok = ([Math]::Abs($c.R - $p[0]) -le 6 -and [Math]::Abs($c.G - $p[1]) -le 6 -and [Math]::Abs($c.B - $p[2]) -le 6)
+    Check "and back again (paper $($c.R),$($c.G),$($c.B))" $ok "expected $($p[0]),$($p[1]),$($p[2])"
+  } finally {
+    Set-ItemProperty $Personalize -Name AppsUseLightTheme -Value $orig -ErrorAction SilentlyContinue
+    Broadcast-ThemeChange
+    Stop-App
+  }
+}
+
 # ---- run ------------------------------------------------------------------
 
 try {
@@ -652,6 +756,7 @@ try {
   Scenario-AboutAndHelp
   Scenario-IdleIsIdle
   Scenario-CleanClose
+  Scenario-Theme
 } catch {
   "  FAIL  harness error: $_"
   if ($script:p) { Shot ($script:p.MainWindowHandle) "error" }

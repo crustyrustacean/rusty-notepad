@@ -37,18 +37,27 @@ pub const FONT_SIZE: f32 = 16.0;
 /// Left/top inset of the text layout within the client area, in DIPs.
 pub const MARGIN: f32 = 8.0;
 const CARET_WIDTH: f32 = 2.0;
-const PAPER: D2D1_COLOR_F = D2D1_COLOR_F {
-    r: 1.0,
-    g: 1.0,
-    b: 1.0,
-    a: 1.0,
-};
-const HIGHLIGHT: D2D1_COLOR_F = D2D1_COLOR_F {
-    r: 0.60,
-    g: 0.76,
-    b: 0.93,
-    a: 1.0,
-};
+/// The palette as the renderer sees it: three float colours, converted
+/// once per frame from the app's `Theme` at this boundary.
+struct Colors {
+    paper: D2D1_COLOR_F,
+    ink: D2D1_COLOR_F,
+    selection: D2D1_COLOR_F,
+}
+
+impl From<crate::app::Theme> for Colors {
+    fn from(t: crate::app::Theme) -> Self {
+        fn f(c: crate::app::Rgba) -> D2D1_COLOR_F {
+            let (r, g, b, a) = c.to_floats();
+            D2D1_COLOR_F { r, g, b, a }
+        }
+        Colors {
+            paper: f(t.paper),
+            ink: f(t.ink),
+            selection: f(t.selection),
+        }
+    }
+}
 
 pub struct D2dRenderer {
     factory: ID2D1Factory,
@@ -149,19 +158,18 @@ impl D2dRenderer {
         let rt = unsafe { self.factory.CreateHwndRenderTarget(&props, &hwnd_props)? };
         // SAFETY: COM methods on the target just created; a null brush
         // properties pointer means defaults.
-        let ink = unsafe {
-            rt.CreateSolidColorBrush(
-                &D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 1.0,
-                },
-                None,
-            )?
+        // The brushes start black; `draw` recolours them from the palette
+        // every frame (SetColor), so a theme change needs no recreation.
+        let black = D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
         };
         // SAFETY: as above.
-        let highlight = unsafe { rt.CreateSolidColorBrush(&HIGHLIGHT, None)? };
+        let ink = unsafe { rt.CreateSolidColorBrush(&black, None)? };
+        // SAFETY: as above.
+        let highlight = unsafe { rt.CreateSolidColorBrush(&black, None)? };
 
         self.target = Some(Target { rt, ink, highlight });
         Ok(())
@@ -207,6 +215,7 @@ impl D2dRenderer {
     pub fn draw(
         &mut self,
         hwnd: HWND,
+        theme: crate::app::Theme,
         caret: Option<u32>,
         selection: Option<(u32, u32)>,
         scroll_y: f32,
@@ -227,13 +236,17 @@ impl D2dRenderer {
             None => Vec::new(),
         };
         let caret_rect = caret.and_then(|pos| self.caret_rect(pos, scroll_y));
+        let colors = Colors::from(theme);
 
         // From here to EndDraw nothing returns early. ([PAIN] #12.)
         // SAFETY: COM methods on a live target; every argument is owned or
         // lives for the call.
         unsafe {
             target.rt.BeginDraw();
-            target.rt.Clear(Some(&PAPER));
+            // SAFETY: COM methods on live brushes; the colour is a value.
+            target.ink.SetColor(&colors.ink);
+            target.highlight.SetColor(&colors.selection);
+            target.rt.Clear(Some(&colors.paper));
 
             // Selection first, so the text is drawn on top of its highlight.
             for rect in &rects {
@@ -268,7 +281,7 @@ impl D2dRenderer {
                 // more frame rather than recursing: a target that keeps
                 // failing must not loop forever inside a WndProc.
                 self.recreate(hwnd, cw, ch)?;
-                return self.draw_once(hwnd, caret, selection, scroll_y);
+                return self.draw_once(hwnd, colors, caret, selection, scroll_y);
             }
             return Err(e);
         }
@@ -279,6 +292,7 @@ impl D2dRenderer {
     fn draw_once(
         &mut self,
         hwnd: HWND,
+        colors: Colors,
         caret: Option<u32>,
         selection: Option<(u32, u32)>,
         scroll_y: f32,
@@ -299,7 +313,10 @@ impl D2dRenderer {
         // SAFETY: as in `draw`.
         unsafe {
             target.rt.BeginDraw();
-            target.rt.Clear(Some(&PAPER));
+            // SAFETY: as above; the brushes are fresh after a recreate.
+            target.ink.SetColor(&colors.ink);
+            target.highlight.SetColor(&colors.selection);
+            target.rt.Clear(Some(&colors.paper));
             for rect in &rects {
                 target.rt.FillRectangle(rect, &target.highlight);
             }

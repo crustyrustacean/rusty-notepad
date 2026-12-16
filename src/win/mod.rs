@@ -9,6 +9,7 @@ mod dialog;
 mod file;
 mod menu;
 mod message;
+mod theme;
 
 use windows::Win32::{
     Graphics::Gdi::HBRUSH,
@@ -140,6 +141,17 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
     // (A `?` failure between build and attach now frees both handles.)
     let menu = menu::Menu::build()?;
     menu.attach(hwnd)?;
+    // The palette is the app's decision from what the floor probed; the
+    // title bar follows the PALETTE before the window is shown, so the
+    // chrome never flashes light. [PAIN] #38: send both values.
+    let choice = theme::read();
+    let dark_chrome = airlock::bundle(hwnd)
+        .with_bundle(|b| {
+            app::handle_settings_changed(&mut b.state, choice);
+            app::wants_dark_chrome(b.state.theme)
+        })
+        .unwrap_or(false);
+    theme::set_dark_mode(hwnd, dark_chrome);
     // A fresh window must not sit on the bootstrap caption until the first
     // keystroke: the title is a pure function of the state, so publish it.
     airlock::refresh_title(hwnd);

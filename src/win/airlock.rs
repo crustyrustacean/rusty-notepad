@@ -19,7 +19,7 @@ use windows::Win32::{
         PostQuitMessage, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
         WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
         WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-        WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER,
+        WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
     },
 };
 use windows::core::{HSTRING, Result};
@@ -388,6 +388,37 @@ fn wndproc_inner(
             Ok(LRESULT(0))
         }
 
+        WM_SETTINGCHANGE => {
+            // Two settings mean a palette change: the light/dark flip
+            // ("ImmersiveColorSet") and the High Contrast toggle (which
+            // Windows announces as "Accessibility" on some builds and
+            // "HighContrast" on others). [PAIN] #15: lParam is a pointer
+            // masquerading as an integer - it names the setting that
+            // changed.
+            let setting = decode_setting_name(lparam);
+            if matches!(
+                setting.as_deref(),
+                Some("ImmersiveColorSet" | "Accessibility" | "HighContrast")
+            ) {
+                let choice = super::theme::read();
+                let effect = b.with_bundle(|b| app::handle_settings_changed(&mut b.state, choice));
+                if let Some(effect) = effect {
+                    // The chrome follows the PALETTE, and the palette is
+                    // the app's: the policy is app::wants_dark_chrome, the
+                    // mechanism is here. Read the resolved palette back
+                    // out of the state, never the raw probe. [PAIN] #38:
+                    // send BOTH values - once only `true` was sent, so a
+                    // dark -> light flip left the title bar dark.
+                    if let Some(dark) = b.with_bundle(|b| app::wants_dark_chrome(b.state.theme)) {
+                        super::theme::set_dark_mode(hwnd, dark);
+                    }
+                    execute(hwnd, effect, "");
+                }
+            }
+            // SAFETY: the default action for any message is always sound.
+            Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
+        }
+
         WM_PAINT => {
             // Everything the renderer needs is copied out of the state first;
             // no borrow is live inside the renderer.
@@ -418,7 +449,8 @@ fn wndproc_inner(
                         (utf16_at(&b.state, r.end) - utf16_at(&b.state, r.start)) as u32,
                     )
                 });
-                b.renderer.draw(hwnd, caret, selection, scroll_y)
+                b.renderer
+                    .draw(hwnd, b.state.theme, caret, selection, scroll_y)
             })
             .unwrap_or(Ok(()))?;
             Ok(LRESULT(0))
@@ -665,6 +697,26 @@ fn hit_test(hwnd: HWND, b: &BundlePtr, lparam: LPARAM) -> Option<u32> {
     let (x, y) = client_dips(hwnd, b, lparam);
     b.with_bundle(|b| b.renderer.hit_test(x, y, b.state.scroll_y))
         .flatten()
+}
+
+/// The name of the setting that changed, from WM_SETTINGCHANGE's lParam.
+/// [PAIN] #15: at 0x001A, lParam points at UTF-16 text naming the setting.
+/// A bounded read: up to 256 units, stopping at the terminator. Null (a
+/// posted message with no payload) is `None`.
+fn decode_setting_name(lparam: LPARAM) -> Option<String> {
+    if lparam.0 == 0 {
+        return None;
+    }
+    // SAFETY: per the broadcast contract, lParam points at UTF-16 data
+    // owned by the sender for the duration of the call.
+    let wide = unsafe {
+        let ptr = lparam.0 as *const u16;
+        (0..256)
+            .map(|i| *ptr.add(i))
+            .take_while(|&u| u != 0)
+            .collect::<Vec<u16>>()
+    };
+    String::from_utf16(&wide).ok()
 }
 
 /// Applies a caret/selection move: make the caret visible and repaint.
