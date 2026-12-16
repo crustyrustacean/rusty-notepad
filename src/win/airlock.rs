@@ -5,6 +5,7 @@
 // the state pointer is held across a call that can reenter this window
 // (MessageBoxW pumps); only owned values cross.
 
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::{
     Foundation::RECT,
@@ -17,9 +18,10 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{
         CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, KillTimer,
         PostQuitMessage, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-        WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
-        WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-        WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
+        WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED,
+        WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+        WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE,
+        WM_TIMER,
     },
 };
 use windows::core::{HSTRING, Result};
@@ -392,6 +394,22 @@ fn wndproc_inner(
             Ok(LRESULT(0))
         }
 
+        WM_COPYDATA => {
+            // [PAIN] #34: WM_COPYDATA can be sent by ANY process on the
+            // desktop, and every field arrives untrusted. The struct
+            // pointer, the payload pointer, the length and the type tag
+            // are all the sender's word. Windows marshals the payload for
+            // this call - so, for once, the pointer in lParam IS valid -
+            // but "valid" means "readable", not "sane".
+            let Some(path) = copydata_path(lparam) else {
+                return Ok(LRESULT(0)); // not ours, malformed, or hostile
+            };
+            if may_discard(hwnd, app::Pending::Open) {
+                open_path(hwnd, path);
+            }
+            Ok(LRESULT(1))
+        }
+
         WM_SETTINGCHANGE => {
             // Two settings mean a palette change: the light/dark flip
             // ("ImmersiveColorSet") and the High Contrast toggle (which
@@ -537,7 +555,7 @@ fn open_file(hwnd: HWND) {
 /// which text becomes the document from a file, so the floor's record of
 /// the file's layout is set here and nowhere else - New must not inherit
 /// the previous file's BOM or line endings.
-fn open_path(hwnd: HWND, path: std::path::PathBuf) {
+pub(super) fn open_path(hwnd: HWND, path: std::path::PathBuf) {
     let (effect, title) = bundle(hwnd)
         .with_bundle(|b| {
             let effect = match super::file::read(&path) {
@@ -605,6 +623,54 @@ fn save_file(hwnd: HWND) {
         })
         .unwrap_or((Effect::Nothing, String::new()));
     execute(hwnd, effect, &title);
+}
+
+/// The WM_COPYDATA type tag that means "open this path". The receiver
+/// checks it: any process on the desktop can send this message.
+const COPYDATA_OPEN_PATH: usize = 1;
+/// The largest path the receiver will read, in bytes. Windows' own limit
+/// is 32K UTF-16 units; a payload larger than this is not a path.
+const COPYDATA_MAX: usize = 32 * 1024;
+
+/// WM_COPYDATA's lParam -> the path to open, or None. Every check is
+/// before the read: the struct pointer, the tag, the length (non-zero,
+/// bounded), the payload pointer. Then `decode_copydata` checks what the
+/// bytes say.
+fn copydata_path(lparam: LPARAM) -> Option<std::path::PathBuf> {
+    if lparam.0 == 0 {
+        return None;
+    }
+    // SAFETY: non-null, and for WM_COPYDATA Windows guarantees a
+    // COPYDATASTRUCT at lParam for the duration of the call.
+    let data = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
+    if data.dwData != COPYDATA_OPEN_PATH || data.cbData == 0 || data.cbData as usize > COPYDATA_MAX
+    {
+        return None;
+    }
+    if data.lpData.is_null() {
+        return None;
+    }
+    // SAFETY: `lpData` non-null and `cbData` bytes readable - both
+    // checked above, and Windows marshals exactly `cbData` bytes.
+    let bytes =
+        unsafe { std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize) };
+    decode_copydata(bytes)
+}
+
+/// The bytes of a WM_COPYDATA payload -> the path, or None. Pure.
+///
+/// [PAIN] #34: every field of a COPYDATASTRUCT is the sender's word. The
+/// length and the tag are checked by the caller before the bytes are
+/// read; this checks what the bytes SAY. A path with an embedded NUL is
+/// not a path - and would be silently truncated by the Win32 call that
+/// opens it, which is exactly the trick an attacker would want.
+fn decode_copydata(bytes: &[u8]) -> Option<std::path::PathBuf> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let text = text.trim_end_matches('\0');
+    if text.is_empty() || text.contains('\0') {
+        return None;
+    }
+    Some(std::path::PathBuf::from(text))
 }
 
 /// The gate every discarding request passes through. Returns true when
@@ -841,5 +907,49 @@ fn execute(hwnd: HWND, effect: Effect, title: &str) {
                 super::message::show(hwnd, &error);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_copydata;
+    use std::path::{Path, PathBuf};
+
+    /// `a` / `b` / `c` joined with the platform separator - no escape
+    /// sequences in this file at all.
+    fn win(a: &str, b: &str, c: &str) -> String {
+        [a, b, c].join(std::path::MAIN_SEPARATOR_STR)
+    }
+
+    /// The protocol: UTF-8, NUL-terminated, the path is what is left.
+    #[test]
+    fn copydata_decodes_a_terminated_path() {
+        let p = win("C:", "notes", "a.txt");
+        let mut bytes = p.as_bytes().to_vec();
+        bytes.push(0);
+        assert_eq!(decode_copydata(&bytes), Some(PathBuf::from(&p)));
+        // Termination is a courtesy, not a requirement: the length is
+        // authoritative and a sender may omit the NUL.
+        assert_eq!(decode_copydata(p.as_bytes()), Some(PathBuf::from(&p)));
+    }
+
+    /// [PAIN] #34: the payload is hostile until proven otherwise.
+    #[test]
+    fn copydata_refuses_what_is_not_a_path() {
+        assert_eq!(decode_copydata(b""), None, "empty");
+        assert_eq!(decode_copydata(&[0]), None, "only a terminator");
+        // An embedded NUL: Win32 would open "a" and the sender chose the rest.
+        assert_eq!(decode_copydata(b"a\0b"), None, "an embedded NUL");
+        assert_eq!(decode_copydata(&[0xFF, 0xFE, b'a']), None, "not UTF-8");
+    }
+
+    /// Non-ASCII survives the trip: a path the user can type is a path.
+    #[test]
+    fn copydata_keeps_non_ascii_paths() {
+        let p =
+            win("C:", "Users", "\u{00E9}l\u{00E8}ve") + std::path::MAIN_SEPARATOR_STR + "notes.txt";
+        let mut bytes = p.as_bytes().to_vec();
+        bytes.push(0);
+        assert_eq!(decode_copydata(&bytes).as_deref(), Some(Path::new(&p)));
     }
 }

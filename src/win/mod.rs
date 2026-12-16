@@ -7,6 +7,7 @@ mod clipboard;
 mod d2d;
 mod dialog;
 mod file;
+mod instance;
 mod menu;
 mod message;
 mod theme;
@@ -22,7 +23,7 @@ use windows::Win32::{
         LoadCursorW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos,
     },
 };
-use windows::core::{HSTRING, Result, w};
+use windows::core::{HSTRING, Result};
 
 use crate::app;
 
@@ -32,7 +33,34 @@ use crate::app;
 ///
 /// The window, the menu, or the Direct2D / DirectWrite factory could not
 /// be created.
-pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
+pub fn run(
+    window_title: &str,
+    width: i32,
+    height: i32,
+    launch: Option<std::path::PathBuf>,
+) -> Result<()> {
+    // One app, one window (instance.rs). If another instance is already
+    // running, this process hands it the launch path and exits without
+    // ever making a window. The mutex is held by `first` for the life of
+    // this function - i.e. of the process.
+    let first = match instance::claim() {
+        instance::Claim::First(guard) => Some(guard),
+        instance::Claim::Second => {
+            // If the handoff cannot find the first instance's window - it
+            // is mid-startup and has no window yet, or mid-shutdown and
+            // just lost it - the only sane answer is to BE the app: fall
+            // through and make a window. A second window beats silently
+            // exiting with the user's file unopened. ([PAIN] #44: the
+            // bool exists for exactly this, and used to be discarded.)
+            if instance::handoff(launch.as_deref()) {
+                return Ok(());
+            }
+            eprintln!("single instance: no window to hand off to; running as the app");
+            None
+        }
+    };
+    let _ = first;
+
     // SAFETY: no preconditions; None means the calling process's module.
     let hinstance = unsafe { GetModuleHandleW(None)? };
 
@@ -45,7 +73,9 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
     // SAFETY: plain Win32 call; fails harmlessly if already set.
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 
-    let class_name = w!("RustyNotePad");
+    // Spelled once, here and in the single-instance handoff that finds
+    // the window by class ([PAIN] #44: two spellings, one rename).
+    let class_name = instance::CLASS;
     let wcex = wm::WNDCLASSEXW {
         cbSize: std::mem::size_of::<wm::WNDCLASSEXW>() as u32,
         style: wm::WNDCLASS_STYLES(wm::CS_HREDRAW.0 | wm::CS_VREDRAW.0 | wm::CS_DBLCLKS.0),
@@ -155,6 +185,12 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
     // A fresh window must not sit on the bootstrap caption until the first
     // keystroke: the title is a pure function of the state, so publish it.
     airlock::refresh_title(hwnd);
+    // "Open with": the file this instance was launched with, opened
+    // through the one door that records the file's layout ([PAIN] #40]).
+    // No gate: the document is new and clean, nothing to discard.
+    if let Some(path) = launch {
+        airlock::open_path(hwnd, path);
+    }
 
     // `<= 0`: 0 = WM_QUIT; -1 = error (treating -1 as "keep going" spins hot).
     let mut msg = wm::MSG::default();

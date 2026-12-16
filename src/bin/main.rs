@@ -13,5 +13,8 @@
 use rusty_notepad::win;
 
 fn main() -> rusty_notepad::Result<()> {
-    win::run("Rusty NotePad", 800, 500)
+    // A path on the command line is a file to open ("Open with", a
+    // shortcut). Everything after the program's name, if anything.
+    let launch = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    win::run("Rusty NotePad", 800, 500, launch)
 }

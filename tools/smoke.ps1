@@ -814,6 +814,76 @@ function Scenario-StatusBar {
   }
 }
 
+# ---- single instance ------------------------------------------------------
+# One app, one window. A second launch hands its path to the first and
+# exits without making a window; the first opens it. The handoff is gated
+# like any other Open: a dirty document is asked about, not discarded.
+function Windows-Of($p) {
+  $list = @()
+  $cb = [S+EnumProc]{ param($hw, $l)
+    $procId = [uint32]0; [void][S]::GetWindowThreadProcessId($hw, [ref]$procId)
+    if ($script:enumProc -and $procId -eq $script:enumProc.Id) { $script:enumWins += $hw }
+    return $true }
+  $script:enumProc = $p; $script:enumWins = @()
+  [void][S]::EnumWindows($cb, [IntPtr]::Zero)
+  return $script:enumWins
+}
+function Wait-Window($p) {
+  for ($i = 0; $i -lt 50; $i++) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { return $p.MainWindowHandle }; Start-Sleep -Milliseconds 100 }
+  throw "the window never appeared"
+}
+function Scenario-SingleInstance {
+  "single instance: a second launch hands off its path and exits; the first opens it"
+  $dir = Join-Path $env:TEMP "rusty-smoke"
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $path = Join-Path $dir "handoff.txt"
+  Set-Content -Path $path -Value "handed off" -NoNewline
+  $first = $null
+  try {
+    # 1. The launch path: a FIRST launched with a file opens it.
+    $first = Start-Process -FilePath $Exe -ArgumentList "`"$path`"" -PassThru -RedirectStandardError "$env:TEMP\rusty_smoke_err2.txt"
+    $h = Wait-Window $first
+    Check "a first launch with a path opens it" (Wait-Title $h "handoff.txt $([char]0x2014) Rusty NotePad") ("got '" + (Title $h) + "'")
+    # 2. A SECOND with a path: exits at once, no window; the first opens it.
+    Set-Content -Path $path -Value "second file" -NoNewline
+    $path2 = Join-Path $dir "handoff2.txt"
+    Set-Content -Path $path2 -Value "second file" -NoNewline
+    $second = Start-Process -FilePath $Exe -ArgumentList "`"$path2`"" -PassThru
+    $exited = $false
+    for ($i = 0; $i -lt 30; $i++) { $second.Refresh(); if ($second.HasExited) { $exited = $true; break }; Start-Sleep -Milliseconds 100 }
+    Check "a second launch with a path exits" $exited "still running after 3s"
+    if ($exited) { Check "and made no window" ((Windows-Of $second).Count -eq 0) "a window was made" }
+    Check "the first opened the handed-off file" (Wait-Title $h "handoff2.txt $([char]0x2014) Rusty NotePad") ("got '" + (Title $h) + "'")
+    $got = Document-Text $h
+    Check "the document is the handed-off file's text" ($got -eq "second file") ("document holds '$got'")
+    # 3. A SECOND with no path: focuses the first, changes nothing.
+    $third = Start-Process -FilePath $Exe -PassThru
+    for ($i = 0; $i -lt 30; $i++) { $third.Refresh(); if ($third.HasExited) { break }; Start-Sleep -Milliseconds 100 }
+    Check "a second launch with no path exits" $third.HasExited "still running"
+    Check "and leaves the first's document alone" (Wait-Title $h "handoff2.txt $([char]0x2014) Rusty NotePad") ("got '" + (Title $h) + "'")
+    # 4. The gate: a DIRTY first, handed a path, is asked - not discarded.
+    Send-Text $h " dirty"; Start-Sleep -Milliseconds 200
+    Check "the document is dirty" (Wait-TitleLike $h "*handoff2.txt*") ("got '" + (Title $h) + "'")
+    Set-Content -Path $path -Value "should not appear" -NoNewline
+    $fourth = Start-Process -FilePath $Exe -ArgumentList "`"$path`"" -PassThru
+    $script:p = $first   # Wait-OwnDialog finds dialogs by the tracked process
+    $d = Wait-OwnDialog
+    $script:p = $null
+    Check "a dirty first is asked before the handoff opens" ($d -ne [IntPtr]::Zero) "no prompt"
+    if ($d -ne [IntPtr]::Zero) {
+      # Cancel: nothing changes.
+      Answer $d 2   # Cancel: "No" would DISCARD the dirty document.
+      Start-Sleep -Milliseconds 500
+      Check "cancelling keeps the dirty document" (Wait-TitleLike $h "*handoff2.txt*") ("got '" + (Title $h) + "'")
+    }
+    $fourth.Refresh()
+    Check "the fourth launch exits too" $fourth.HasExited "still running"
+  } finally {
+    foreach ($p in @($first)) { if ($p -and -not $p.HasExited) { $p.Kill() } }
+    Get-Process rusty-notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Remove-Item $path, $path2 -ErrorAction SilentlyContinue
+  }
+}
 # ---- run ------------------------------------------------------------------
 
 try {
@@ -831,6 +901,7 @@ try {
   Scenario-CleanClose
   Scenario-Theme
   Scenario-StatusBar
+  Scenario-SingleInstance
 } catch {
   "  FAIL  harness error: $_"
   if ($script:p) { Shot ($script:p.MainWindowHandle) "error" }
