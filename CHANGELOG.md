@@ -89,11 +89,44 @@ resumes from here. Nine commits on `align-boilerplate`.
 - `cargo fmt` is clean; `rustfmt` and the strict lints are part of the
   gate.
 
-## [0.6.1]
+## [0.6.1] - 2026-12-13
 
-The baseline before the alignment, as the README's "History" describes
-it: a GDI floor moved up to Direct2D + DirectWrite at 0.3.0, a real
-caret (click, arrows, goal column), word-wrap, selection, the clipboard
-with Paste Clean, a dirty flag in the title, and an exit prompt. 117
-tests. The fixed `rusty-notes.txt` path stood in for file dialogs, and
-the floor predated every convention the boilerplate codified.
+No console window in release builds (`windows_subsystem = "windows"`
+under `not(debug_assertions)`, so `cargo run` still prints errors). The
+baseline before the alignment: a GDI floor moved up to Direct2D +
+DirectWrite at 0.4.0, a real caret (click, arrows, goal column),
+word-wrap, selection, the clipboard with Paste Clean, a dirty flag in
+the title, and an exit prompt. 117 tests. The fixed `rusty-notes.txt`
+path stood in for file dialogs, and the floor predated every convention
+the boilerplate codified.
+
+## [0.6.0] - 2026-12-13
+
+Selection and the clipboard: an *anchor* beside the caret, every move
+through one `move_caret(to, extend)`; shift+arrows, click, drag with
+capture, double-click a word; Cut / Copy / Paste / Select All by menu or
+accelerator, built from the same `app::Command` data as the menu. Paste
+asks for `CF_UNICODETEXT` only; **Paste Clean** (Ctrl+Shift+V) runs the
+per-rule-tested `clean_text`.
+
+## [0.5.0] - 2026-12-13
+
+The caret: click to place, arrows to move, insert into the middle of
+text. Built on DirectWrite's `IDWriteTextLayout` - `HitTestPoint`
+(click -> index) and `HitTestTextPosition` (index -> point) are the two
+primitives; the index math, the goal column and reveal-caret are pure
+and tested in `app.rs`. `caret` is a **char index**; UTF-16 and byte
+conversions happen only at the boundaries; surrogate pairs are
+recombined from consecutive `WM_CHAR`s and treated as one character.
+
+## [0.4.0] - 2026-12-12
+
+The Direct2D / DirectWrite rendering floor (`win/d2d.rs`) with
+device-loss recovery. Two message-model bug fixes that came with it: the
+update region is validated (without it `WM_PAINT` floods forever - D2D's
+`BeginDraw`/`EndDraw` do not do what GDI's `BeginPaint`/`EndPaint` do),
+and `WM_DESTROY` posts the quit. The GDI renderer was deleted; the
+lesson lives in git history and the README's bug report.
+
+Earlier history - the hand-rolled software renderer, and the move to
+GDI and then D2D - is in the README's "History" section.
