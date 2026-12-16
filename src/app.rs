@@ -639,12 +639,16 @@ impl AppState {
 
     /// Inserts at the caret, replacing any selection. The caret ends up
     /// after the inserted character with nothing selected.
+    ///
+    /// An edit forgets the goal column: the next Up/Down aims at where the
+    /// caret now IS, not at an x captured before the text changed.
     fn insert(&mut self, c: char) {
         self.delete_selection();
         let at = self.caret_offset();
         self.document.insert(at, c);
         self.caret += 1;
         self.anchor = self.caret;
+        self.goal_x = None;
         self.dirty = true;
     }
 
@@ -652,6 +656,7 @@ impl AppState {
     /// Returns whether anything was deleted.
     fn delete_selection(&mut self) -> bool {
         let Some(range) = self.selection() else {
+            self.goal_x = None;
             return false;
         };
         let start = byte_offset(&self.document, range.start);
@@ -659,6 +664,7 @@ impl AppState {
         self.document.replace_range(start..end, "");
         self.caret = range.start;
         self.anchor = range.start;
+        self.goal_x = None;
         self.dirty = true;
         true
     }
@@ -881,6 +887,8 @@ impl AppState {
         self.goal_x = None;
         self.scroll_y = 0.0;
         self.caret_at_last_paint = None;
+        self.pending_surrogate = None;
+        self.pending = None;
     }
 
     /// The path a save writes: the document's own file, or None when it
@@ -2627,6 +2635,53 @@ otes	odo.txt"
         assert_eq!(s.file_name, None);
         assert_eq!(s.caret, 0);
         assert_eq!(s.pending, None);
+    }
+
+    /// reset clears the WHOLE view (fix-list C): scroll, goal column, the
+    /// caret memory, and the parked surrogate half. A parked high
+    /// surrogate surviving a New is the one that corrupts the next
+    /// keystroke: "D83D" + New + "a" must type "a", not U+FFFD.
+    #[test]
+    fn reset_clears_the_view_and_the_parked_surrogate() {
+        let mut s = doc("long\nline", 5);
+        s.scroll_y = 120.0;
+        s.goal_x = Some(88.0);
+        s.pending_surrogate = Some(0xD83D);
+        s.reset();
+        assert_eq!(s.scroll_y, 0.0);
+        assert_eq!(s.goal_x, None);
+        assert_eq!(s.pending_surrogate, None);
+        assert_eq!(s.caret_at_last_paint, None);
+        handle_char(&mut s, 'a');
+        assert_eq!(
+            s.document, "a",
+            "the stale surrogate half leaked into the new document"
+        );
+    }
+
+    /// Fix-list A: an EDIT forgets the goal column. Up captures the x of
+    /// the line you left; if you then type, the next Up must aim at where
+    /// you typed, not at the stale goal. Before the fix each edit left
+    /// `goal_x` captured from a previous x.
+    #[test]
+    fn an_edit_forgets_the_goal_column() {
+        // Capture a goal as a real move would.
+        let mut s = doc("abcd\nx", 5);
+        s.goal_x = Some(40.0);
+        handle_char(&mut s, 'y');
+        assert_eq!(s.goal_x, None, "typing must forget the goal column");
+
+        s.goal_x = Some(40.0);
+        handle_backspace(&mut s);
+        assert_eq!(s.goal_x, None, "backspace must forget the goal column");
+
+        s.goal_x = Some(40.0);
+        handle_delete(&mut s);
+        assert_eq!(s.goal_x, None, "delete must forget the goal column");
+
+        s.goal_x = Some(40.0);
+        handle_paste(&mut s, "pasted", false);
+        assert_eq!(s.goal_x, None, "paste must forget the goal column");
     }
 
     /// Exit on a dirty document no longer quits directly: it goes through
