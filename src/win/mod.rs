@@ -134,8 +134,12 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
     }
     .ok();
 
-    menu::install(hwnd)?;
-    let accelerators = menu::build()?;
+    // Owned here, in run(), rather than in the bundle: the window reads
+    // the bar until it is destroyed, and `menu` drops after the pump
+    // returns - i.e. after WM_DESTROY - which is the order Win32 wants.
+    // (A `?` failure between build and attach now frees both handles.)
+    let menu = menu::Menu::build()?;
+    menu.attach(hwnd)?;
     // A fresh window must not sit on the bootstrap caption until the first
     // keystroke: the title is a pure function of the state, so publish it.
     airlock::refresh_title(hwnd);
@@ -149,7 +153,7 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
         if r.0 <= 0 {
             break;
         }
-        if menu::translate(hwnd, accelerators, &msg) {
+        if menu::translate(hwnd, menu.accel(), &msg) {
             continue;
         }
         // SAFETY: `msg` was filled by GetMessageW above.
