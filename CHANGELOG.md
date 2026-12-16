@@ -1,0 +1,99 @@
+# Changelog
+
+Notable changes to rusty-notepad. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+the tag. The full story of each change is in the commit it names, and the
+Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
+
+## [0.7.0] - 2026-12-16
+
+The alignment release: the editor's floor is now the boilerplate's floor.
+Every sub-system the boilerplate had that the editor lacked was ported
+whole, and the conventions that were prose became the compiler's job
+(the strict clippy lints, `#![forbid(unsafe_code)]` on the app layer,
+`undocumented_unsafe_blocks = "deny"`). The editor's own feature work
+resumes from here. Nine commits on `align-boilerplate`.
+
+### Added
+
+- **Real Open / Save As dialogs** (90977ff), replacing the fixed
+  `rusty-notes.txt` path. `win/dialog.rs`; the file-name control is the
+  ComboBoxEx32 with id 1148. Yes on an untitled document is Save As.
+- **The unsaved-changes triad** (2027146): Save / Don't save / Cancel on
+  New, Open and Exit, gated through one door (`may_discard`) so a request
+  arriving while the box is up is refused rather than nested ([PAIN]
+  #21, #27). A failed save keeps the document on screen and dirty.
+- **File I/O with a policy** (2027146): `win/file.rs` - UTF-8 only, BOM
+  preserved on save if the file had one, line endings preserved (CRLF
+  stays CRLF), a non-UTF-8 file refused with a named error.
+- **Typed errors** (2027146): `Incident` / `AppError` / `describe`, and
+  `Effect::Report` to show them. A clipboard "busy" and a clipboard
+  "empty" are different answers now.
+- **The palette follows the user's app mode, live** (fcf93ac): light /
+  dark / High Contrast, with High Contrast using the USER's system
+  colours. `WM_SETTINGCHANGE` re-themes the open window; the title bar
+  follows the palette at creation and on the flip ([PAIN] #14, #15,
+  #38 - the hint is a boolean and both values are sent).
+- **Status bar** (4d57d91): Ln / Col, "N lines, M chars", and the scale
+  when it is not 100%. The text area ends above it; the scroll clamp
+  follows.
+- **Single instance, and "Open with" from Explorer** (0e4b68c): a second
+  launch hands its path to the first over `WM_COPYDATA` and exits
+  without a window; the first opens it, gated like any other Open. The
+  payload is treated as input - tag, length, pointer and embedded NUL
+  all checked before a byte is trusted ([PAIN] #31, #34, #44).
+- **The smoke harness** (80aef70): `tools/smoke.ps1` drives the real
+  window - typed input, clicks, menus, the common dialogs, the clipboard
+  read back from outside the process, pixels measured via `PrintWindow`.
+  60-odd checks; it found two app bugs on its first run.
+
+### Fixed
+
+- **The process was DPI-unaware** (80aef70): bitmap-stretched and blurry
+  on a scaled monitor, `GetDpi` reporting 96 because that is all an
+  unaware process may see. Per-monitor v2 at startup; the window is
+  sized in DIPs and scaled once its DPI is known ([PAIN] #29).
+- **The title sat on the bootstrap caption** until the first keystroke
+  (80aef70). The title is a pure function of the state; it is published
+  at startup.
+- **An edit forgot the goal column** (7386cf2): Up onto a short line,
+  type, Up again aimed at the OLD column. Every edit now clears `goal_x`
+  through one `edited()` helper, so no future edit can forget.
+- **`New` left a parked surrogate half behind** (7386cf2): type the high
+  half of an emoji, New, type `a` - the `a` became U+FFFD. `reset()`
+  parks nothing.
+- **`New` and `Open` discarded a dirty document without asking**
+  (2027146). Both are gated now.
+- **`Quit` never destroyed the window** (2027146): `PostQuitMessage`
+  alone left the HWND alive, so the bundle - and the state in it - was
+  never freed. `close()` calls `DestroyWindow`; `WM_DESTROY` posts the
+  quit; the smoke test asserts the HWND is gone.
+- **`line_col` sliced by a char index as a byte offset** (4d57d91): a
+  panic inside `WM_PAINT` the moment a user typed an emoji. Caught by
+  its own red test.
+- **A `FillRectangle` with `f32::MAX` for an edge is silently dropped by
+  D2D** (4d57d91) - no error from `EndDraw`, nothing. The status
+  strip's background vanished while its panes drew. Bounded by the
+  frame now.
+
+### Changed
+
+- **The floor, Wave 1** (4d7f2ed): `BundlePtr` is the one door to the
+  bundle (45 raw dereferences retired); `draw()`'s `expect()`s became
+  early returns with every fallible call above `BeginDraw`; the class
+  atom is checked and the bundle reclaimed on a failed create.
+- **`AutoMenu` / `AutoAccel`** (214532d): the menu bar and accelerator
+  table are owned, and a failure part-way through `build()` leaks
+  nothing. The current code was correct before; this is the ownership
+  story, not a bug fix.
+- `cargo fmt` is clean; `rustfmt` and the strict lints are part of the
+  gate.
+
+## [0.6.1]
+
+The baseline before the alignment, as the README's "History" describes
+it: a GDI floor moved up to Direct2D + DirectWrite at 0.3.0, a real
+caret (click, arrows, goal column), word-wrap, selection, the clipboard
+with Paste Clean, a dirty flag in the title, and an exit prompt. 117
+tests. The fixed `rusty-notes.txt` path stood in for file dialogs, and
+the floor predated every convention the boilerplate codified.
