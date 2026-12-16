@@ -1,0 +1,484 @@
+# ---------------------------------------------------------------------------
+# smoke.ps1 - drive the real window, assert what the user would see.
+#
+# Ported from win32-boilerplate 1.0.1 (tools/smoke.ps1) and adapted for the
+# editor. The windowless tests (cargo test) are why the sub-systems land
+# without the app breaking; this is the other layer. Two bugs escaped the
+# boilerplate's unit tests (a document that was never drawn, a command that
+# was silently dropped) and one escaped this app's (the X button that never
+# destroyed the window). All were only visible on the real window.
+#
+#   cargo build --release && powershell -NoProfile -ExecutionPolicy Bypass -File tools/smoke.ps1
+#
+# What it can see: the window TITLE (the app publishes filename + dirty
+# there - app::title), dialog boxes by title, the FILE the app writes on
+# Save (document content is checked by saving and reading it back), and,
+# where it must, PIXELS: the client area via PrintWindow, cropped, scanned
+# for the caret and the selection highlight. A screenshot is taken on
+# failure for a human, never asserted on alone.
+#
+# Menu ids are not magic numbers here: they mirror app::Command::id(), and a
+# unit test in app.rs (`smoke_ids_match_command_ids`) holds the two in step.
+#
+# Requires: Windows PowerShell 5.1 or pwsh, a visible desktop session.
+# ---------------------------------------------------------------------------
+
+param(
+    [string]$Exe = "target\release\rusty-notepad.exe",
+    [string]$ShotDir = "target\smoke"
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+Add-Type @"
+using System; using System.Runtime.InteropServices; using System.Text;
+public class S {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; public POINT(int x, int y) { X = x; Y = y; } }
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+}
+"@
+[S]::SetProcessDPIAware() | Out-Null
+
+# ---- command ids: a mirror of app::Command::id() --------------------------
+# Held in step with the Command enum by `smoke_ids_match_command_ids` in
+# app.rs. A new command needs a line here and there.
+$Ids = @{
+  FileNew = 100; FileOpen = 101; FileSave = 102; Exit = 103
+  Cut = 200; Copy = 201; Paste = 202; SelectAll = 203; PasteClean = 204
+  About = 500
+}
+
+$script:failures = 0
+$script:p = $null
+
+# DIPs -> pixels for the app's window. The app lays out in DIPs (margin 8,
+# Consolas 16 at ~8.8 DIPs a column) and scales by its render target's DPI,
+# which is the window's. The harness does the same arithmetic, so a check
+# is right at 100% AND at 125/150% - a hardcoded pixel is right for the
+# wrong reason on exactly one scale (boilerplate README, "Two kinds of
+# test"). This is only valid because the app is now DPI-aware itself
+# (SetProcessDpiAwarenessContext before any window); before that, it
+# rendered at 96 and let Windows stretch it, and this number lied.
+function Scale($h) { return [S]::GetDpiForWindow($h) / 96.0 }
+function Px($h, $dips) { return [int][Math]::Round($dips * (Scale $h)) }
+
+# The bounding box of everything non-paper in the top-left of the client
+# area: where the app's text actually starts, measured on the frame rather
+# than assumed. Returns @{ X; Y; W; H }, or $null if the frame is blank.
+function Text-Origin($bmp) {
+  $x0 = -1; $y0 = -1; $x1 = -1; $y1 = -1
+  $w = [Math]::Min($bmp.Width, 200); $h = [Math]::Min($bmp.Height, 60)
+  for ($y = 0; $y -lt $h; $y++) {
+    for ($x = 0; $x -lt $w; $x++) {
+      $c = $bmp.GetPixel($x, $y)
+      if (-not ($c.R -gt 240 -and $c.G -gt 240 -and $c.B -gt 240)) {
+        if ($y0 -lt 0) { $y0 = $y }; $y1 = $y
+        if ($x0 -lt 0 -or $x -lt $x0) { $x0 = $x }; if ($x -gt $x1) { $x1 = $x }
+      }
+    }
+  }
+  if ($y0 -lt 0) { return $null }
+  return @{ X = $x0; Y = $y0; W = ($x1 - $x0 + 1); H = ($y1 - $y0 + 1) }
+}
+
+function Start-App {
+  $script:p = Start-Process -FilePath $Exe -PassThru -RedirectStandardError "$env:TEMP\rusty_smoke_err.txt"
+  for ($i = 0; $i -lt 50; $i++) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 100 }
+  if ($p.MainWindowHandle -eq [IntPtr]::Zero) { throw "the window never appeared" }
+  $p.Refresh(); return $p.MainWindowHandle
+}
+function Title($h) {
+  $sb = New-Object System.Text.StringBuilder 256
+  [S]::GetWindowText($h, $sb, 256) | Out-Null
+  return $sb.ToString()
+}
+function Wait-Title($h, $expected) {
+  for ($i = 0; $i -lt 60; $i++) { if ((Title $h) -eq $expected) { return $true }; Start-Sleep -Milliseconds 100 }
+  return $false
+}
+function Wait-TitleLike($h, $pattern) {
+  for ($i = 0; $i -lt 60; $i++) { if ((Title $h) -like $pattern) { return $true }; Start-Sleep -Milliseconds 100 }
+  return $false
+}
+function Wait-Dialog($title) {
+  for ($i = 0; $i -lt 60; $i++) { $d = [S]::FindWindow("#32770", $title); if ($d -ne [IntPtr]::Zero) { return $d }; Start-Sleep -Milliseconds 100 }
+  return [IntPtr]::Zero
+}
+function Wait-Gone($d) {
+  for ($i = 0; $i -lt 60; $i++) { if (-not [S]::IsWindow($d)) { return $true }; Start-Sleep -Milliseconds 100 }
+  return $false
+}
+# Presses a dialog button by its WM_COMMAND id (IDOK=1, IDCANCEL=2, IDYES=6, IDNO=7).
+function Answer($d, $id) { [S]::PostMessage($d, 0x111, [IntPtr]$id, [IntPtr]::Zero) | Out-Null }
+
+# Posts WM_COMMAND for a named command (see $Ids).
+function Cmd($h, $name) { [S]::PostMessage($h, 0x111, [IntPtr]$Ids[$name], [IntPtr]::Zero) | Out-Null }
+# Posts a WM_KEYDOWN / WM_KEYUP pair for a virtual-key code.
+function Key($h, $vk) {
+  [S]::PostMessage($h, 0x100, [IntPtr]$vk, [IntPtr]::Zero) | Out-Null
+  [S]::PostMessage($h, 0x101, [IntPtr]$vk, [IntPtr]::Zero) | Out-Null
+}
+# Types text as WM_CHAR code units, UTF-16. "`n" is delivered as CR, which
+# the app turns into an LF in the document, exactly as the Enter key does.
+function Send-Text($h, $text) {
+  $units = [System.Text.Encoding]::Unicode.GetBytes($text)
+  for ($i = 0; $i -lt $units.Length; $i += 2) {
+    [S]::PostMessage($h, 0x102, [IntPtr]([BitConverter]::ToUInt16($units, $i)), [IntPtr]::Zero) | Out-Null
+  }
+}
+# Clicks the client area at PIXEL (x, y). The harness is DPI-aware, so these
+# are real pixels; the app converts to DIPs through the render target's DPI.
+function Click($h, $x, $y) {
+  [S]::SetForegroundWindow($h) | Out-Null
+  Start-Sleep -Milliseconds 150
+  $lp = [IntPtr](($y -shl 16) -bor $x)
+  [S]::PostMessage($h, 0x200, [IntPtr]::Zero, $lp) | Out-Null    # WM_MOUSEMOVE
+  [S]::PostMessage($h, 0x201, [IntPtr]1, $lp) | Out-Null         # WM_LBUTTONDOWN (MK_LBUTTON)
+  Start-Sleep -Milliseconds 30
+  [S]::PostMessage($h, 0x202, [IntPtr]::Zero, $lp) | Out-Null    # WM_LBUTTONUP
+}
+# Scrolls by whole notches; negative is up (toward the start of the document).
+function Wheel($h, $notches) {
+  $delta = ($notches * 120) -band 0xFFFF
+  [S]::PostMessage($h, 0x20A, [IntPtr]($delta -shl 16), [IntPtr]::Zero) | Out-Null
+}
+function Check($name, $cond, $detail) {
+  if ($cond) { "  ok    $name" } else { "  FAIL  $name  ($detail)"; $script:failures++ }
+}
+function Shot($h, $name) {
+  try {
+    New-Item -ItemType Directory -Force -Path $ShotDir | Out-Null
+    [S]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 300
+    $r = New-Object S+RECT; [S]::GetWindowRect($h, [ref]$r) | Out-Null
+    $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
+    $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size)
+    $bmp.Save((Join-Path $PWD "$ShotDir\$name.png")); $g.Dispose(); $bmp.Dispose()
+  } catch { "  (screenshot failed: $_)" }
+}
+# The client area of `h` as a bitmap. PrintWindow with PW_RENDERFULLCONTENT
+# (0x2) asks the window to render itself, D2D content included, whatever is
+# on top of it on screen - a screen capture once caught the terminal that
+# was overlapping the app. The crop is found, not computed: D2D clears the
+# client area to PAPER white, so the big white rectangle IS the client area,
+# whatever the frame style, the DWM's invisible border, or the scale. (The
+# arithmetic way - GetWindowRect minus ClientToScreen - was wrong by the
+# frame on the first run and is exactly the "right for the wrong reason"
+# trap the boilerplate README warns about.)
+function Shot-Client($h, $name) {
+  New-Item -ItemType Directory -Force -Path $ShotDir | Out-Null
+  $w = New-Object S+RECT; [S]::GetWindowRect($h, [ref]$w) | Out-Null
+  $bmp = New-Object System.Drawing.Bitmap ($w.R - $w.L), ($w.B - $w.T)
+  $g = [System.Drawing.Graphics]::FromImage($bmp); $hdc = $g.GetHdc()
+  [S]::PrintWindow($h, $hdc, 2) | Out-Null; $g.ReleaseHdc($hdc); $g.Dispose()
+  # The paper is the big white rectangle D2D clears. Find it in two steps,
+  # because the MENU BAR is white too in the light theme: scan a middle
+  # COLUMN for white runs and keep the TALLEST (the client area is far taller
+  # than the menu), then scan a row inside that run for the horizontal bounds.
+  # The window frame is never white, so the run's ends are the paper's edges.
+  $midX = [int]($bmp.Width / 2)
+  $isWhite = { param($x, $y) $c = $bmp.GetPixel($x, $y); return ($c.R -gt 240 -and $c.G -gt 240 -and $c.B -gt 240) }
+  $top = -1; $bottom = -1; $runStart = -1; $best = 0
+  for ($y = 0; $y -lt $bmp.Height; $y++) {
+    if (& $isWhite $midX $y) { if ($runStart -lt 0) { $runStart = $y } }
+    elseif ($runStart -ge 0) {
+      if (($y - $runStart) -gt $best) { $best = ($y - $runStart); $top = $runStart; $bottom = $y - 1 }
+      $runStart = -1
+    }
+  }
+  if ($runStart -ge 0 -and ($bmp.Height - $runStart) -gt $best) { $top = $runStart; $bottom = $bmp.Height - 1 }
+  if ($top -lt 0) { $bmp.Dispose(); throw "no paper (white client area) found in the window capture" }
+  $row = [int](($top + $bottom) / 2)
+  $left = -1; $right = -1
+  for ($x = 0; $x -lt $bmp.Width; $x++) { if (& $isWhite $x $row) { if ($left -lt 0) { $left = $x }; $right = $x } }
+  $crop = New-Object System.Drawing.Rectangle $left, $top, ($right - $left + 1), ($bottom - $top + 1)
+  $client = $bmp.Clone($crop, $bmp.PixelFormat); $bmp.Dispose()
+  # Save the crop: what a human sees on failure is what was measured.
+  $client.Save((Join-Path $PWD "$ShotDir\$name.png"))
+  return $client
+}
+function Pixel-Is($bmp, $x, $y, $r, $g, $b, $tol) {
+  $c = $bmp.GetPixel($x, $y)
+  return ([Math]::Abs($c.R - $r) -le $tol -and [Math]::Abs($c.G - $g) -le $tol -and [Math]::Abs($c.B - $b) -le $tol)
+}
+# Counts the pixels of a colour inside a rectangle: a fast "is it painted".
+function Count-Pixels($bmp, $x0, $y0, $x1, $y1, $r, $g, $b, $tol) {
+  $n = 0
+  for ($x = $x0; $x -lt $x1; $x++) { for ($y = $y0; $y -lt $y1; $y++) { if (Pixel-Is $bmp $x $y $r $g $b $tol) { $n++ } } }
+  return $n
+}
+# The first and last row, in a column, where a colour appears. @(-1,-1) never.
+function Column-Run($bmp, $x, $r, $g, $b, $tol) {
+  $top = -1; $bot = -1
+  for ($y = 0; $y -lt $bmp.Height; $y++) {
+    if (Pixel-Is $bmp $x $y $r $g $b $tol) { if ($top -lt 0) { $top = $y }; $bot = $y }
+  }
+  return @($top, $bot)
+}
+function Stop-App {
+  if ($script:p -and -not $script:p.HasExited) {
+    [S]::PostMessage($script:p.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Milliseconds 800
+    if (-not $script:p.HasExited) { $script:p.Kill() }
+  }
+  $err = Get-Content "$env:TEMP\rusty_smoke_err.txt" -ErrorAction SilentlyContinue
+  if ($err) { "  stderr:`n$err" }
+}
+# What the clipboard holds, read from OUTSIDE the app: proves set_text worked.
+function Clipboard-Text {
+  Add-Type -AssemblyName System.Windows.Forms
+  return [System.Windows.Forms.Clipboard]::GetText()
+}
+function Clipboard-Set($text) {
+  Add-Type -AssemblyName System.Windows.Forms
+  [System.Windows.Forms.Clipboard]::SetText($text)
+}
+# Select All + Copy, then read the clipboard: the document's content, as the
+# app sees it. The one way to see the text without reading pixels.
+function Document-Text($h) {
+  # Posted commands are async and the clipboard lags them; poll until two
+  # consecutive reads agree, so a half-landed Copy never passes as the answer.
+  $last = $null
+  for ($i = 0; $i -lt 10; $i++) {
+    Cmd $h SelectAll; Start-Sleep -Milliseconds 120
+    Cmd $h Copy; Start-Sleep -Milliseconds 150
+    $now = Clipboard-Text
+    if ($null -ne $last -and $now -ceq $last) { return $now }
+    $last = $now
+  }
+  return $last
+}
+
+# The title the app gives an untitled, clean document.
+$Clean = "Untitled $([char]0x2014) Rusty NotePad"
+
+# ---- the scenarios ---------------------------------------------------------
+
+function Scenario-LaunchAndTitle {
+  "launch: the title is the document state"
+  $h = Start-App
+  Check "fresh title" (Wait-Title $h $Clean) ("got '" + (Title $h) + "'")
+  Send-Text $h "hello"
+  Check "typing dirties the title" (Wait-TitleLike $h "*Untitled*") ("got '" + (Title $h) + "'")
+  Cmd $h FileNew
+  Check "New clears the dirty flag" (Wait-Title $h $Clean) ("got '" + (Title $h) + "'")
+  Stop-App
+}
+
+function Scenario-TypingAndCaret {
+  "typing: text reaches the document, and the caret is drawn"
+  $h = Start-App
+  [S]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400
+  # The caret blinks (530 ms), but every keystroke sets `caret_visible`, so
+  # a frame right after typing has it.
+  Send-Text $h "ab"
+  # The caret blinks (530 ms on, 530 ms off) and PrintWindow lands well
+  # after the keystroke, so one capture catches either phase. Rather than
+  # race the timer, capture until a frame shows the caret - a blinking caret
+  # is visible half the time, so a few frames suffice, and a caret that is
+  # NEVER drawn fails honestly after the bound.
+  $m = Px $h 8            # MARGIN, scaled
+  $lineH = Px $h 18.7     # one line of Consolas 16
+  $caret = $false; $detail = "no frame showed a solid black caret bar"; $bmp = $null; $o = $null
+  foreach ($try in 1..6) {
+    if ($bmp) { $bmp.Dispose() }
+    $bmp = Shot-Client $h "caret-typed"
+    $o = Text-Origin $bmp
+    if ($null -eq $o) { continue }
+    # The caret is a solid bar: a column that is black from the first text
+    # row to the last, where no glyph stem is. Scan the first text line's
+    # columns - the box spans "ab" plus the caret, so the bar is in there.
+    foreach ($x in $m..($m + (Px $h 40))) {
+      $solid = $true
+      for ($y = $o.Y; $y -lt ($o.Y + $o.H); $y++) { if (-not (Pixel-Is $bmp $x $y 0 0 0 40)) { $solid = $false; break } }
+      if ($solid) { $caret = $true; $detail = "x=$x solid for $($o.H) rows (frame $try)"; break }
+    }
+    if ($caret) { break }
+    Start-Sleep -Milliseconds 200   # a different blink phase next time
+  }
+  if ($null -eq $o) { Check "something is drawn" $false "the client area is blank"; if ($bmp) { $bmp.Dispose() }; Stop-App; return }
+  Check "something is drawn" $true ""
+  # The text starts at MARGIN (8 DIPs) from the paper's edge, give or take
+  # a glyph's side bearing. If the app were DPI-unaware again it would render
+  # at 96 and be stretched: the ink would land at ~8 px regardless of scale.
+  Check "text starts at the scaled margin (DPI-aware)" ([Math]::Abs($o.X - $m) -le 4 -and [Math]::Abs($o.Y - $m) -le 4) "ink at ($($o.X),$($o.Y)), expected ~($m,$m) at scale $(Scale $h)"
+  # The glyphs "ab": ink in the columns before the caret. Count near-black.
+  $ink = Count-Pixels $bmp $o.X $o.Y ($o.X + $o.W - 3) ($o.Y + $o.H) 0 0 0 90
+  Check "typed text is drawn" ($ink -gt 15) "only $ink ink pixels under the glyphs (origin $($o.X),$($o.Y) $($o.W)x$($o.H))"
+  $bmp.Dispose()
+  Stop-App
+}
+
+function Scenario-SelectionHighlight {
+  "selection: Select All paints the highlight behind the text"
+  $h = Start-App
+  [S]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400
+  Send-Text $h "selection"
+  Start-Sleep -Milliseconds 150
+  Cmd $h SelectAll
+  Start-Sleep -Milliseconds 300
+  $bmp = Shot-Client $h "selection"
+  # HIGHLIGHT is (0.60, 0.76, 0.93) -> about (153, 194, 237). The selection
+  # backs the whole first line, margin to the caret. Find the ink's box and
+  # require that box to be mostly highlight: glyphs punch holes, so "well
+  # over half lit", never "all lit".
+  $o = Text-Origin $bmp
+  Check "something is drawn" ($null -ne $o) "the client area is blank"
+  if ($null -eq $o) { $bmp.Dispose(); Stop-App; return }
+  $lit = Count-Pixels $bmp $o.X $o.Y ($o.X + $o.W) ($o.Y + $o.H) 153 194 237 14
+  $area = $o.W * $o.H
+  Check "highlight behind the selected text" ($lit -gt $area * 0.4) "only $lit of $area highlighted pixels in the text box"
+  $bmp.Dispose()
+  Stop-App
+}
+
+function Scenario-Clipboard {
+  "clipboard: Copy, New, Paste round-trips the text"
+  $h = Start-App
+  [S]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400
+  Send-Text $h "clip-me"
+  Cmd $h SelectAll; Start-Sleep -Milliseconds 150
+  Cmd $h Copy; Start-Sleep -Milliseconds 200
+  $got = Clipboard-Text
+  Check "Copy put the selection on the clipboard" ($got -eq "clip-me") ("clipboard holds '$got'")
+  Cmd $h FileNew
+  Check "New resets to a clean Untitled" (Wait-Title $h $Clean) ("got '" + (Title $h) + "'")
+  Cmd $h Paste; Start-Sleep -Milliseconds 200
+  Check "Paste dirties the document" (Wait-TitleLike $h "*Untitled*") ("got '" + (Title $h) + "'")
+  $got = Document-Text $h
+  Check "pasted text reads back intact" ($got -eq "clip-me") ("document holds '$got'")
+  Stop-App
+}
+
+function Scenario-PasteClean {
+  "Paste Clean: curly quotes and CRLF arrive as ASCII and LF"
+  $h = Start-App
+  [S]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400
+  Clipboard-Set ("a$([char]0x201C)b$([char]0x201D)`r`n")
+  Start-Sleep -Milliseconds 100
+  Cmd $h PasteClean; Start-Sleep -Milliseconds 200
+  $got = Document-Text $h
+  Check "Paste Clean normalised the text" ($got -eq "a`"b`"`n") ("document holds '$($got -replace "`r", '\r' -replace "`n", '\n')'")
+  Stop-App
+}
+
+function Scenario-SaveAndOpen {
+  "Save / Open: the file on disk is the document, and Open reads it back"
+  $h = Start-App
+  # The app saves to a fixed path relative to ITS working directory.
+  $path = Join-Path $PWD "rusty-notes.txt"
+  Remove-Item $path -ErrorAction SilentlyContinue
+  try {
+    [S]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400
+    Send-Text $h "saved by smoke"
+    Cmd $h FileSave; Start-Sleep -Milliseconds 400
+    Check "Save wrote the file" (Test-Path $path) "$path is missing"
+    if (Test-Path $path) {
+      $text = [System.IO.File]::ReadAllText($path)
+      Check "the file holds the document" ($text -eq "saved by smoke") ("file holds '$text'")
+    }
+    Check "Save clears the dirty flag" (Wait-Title $h "rusty-notes.txt $([char]0x2014) Rusty NotePad") ("got '" + (Title $h) + "'")
+    Cmd $h FileNew
+    Check "New forgets the file name" (Wait-Title $h $Clean) ("got '" + (Title $h) + "'")
+    Cmd $h FileOpen
+    Check "Open names the file" (Wait-Title $h "rusty-notes.txt $([char]0x2014) Rusty NotePad") ("got '" + (Title $h) + "'")
+    $got = Document-Text $h
+    Check "Open read the text back" ($got -eq "saved by smoke") ("document holds '$got'")
+  } finally {
+    Remove-Item $path -ErrorAction SilentlyContinue
+    Stop-App
+  }
+}
+
+function Scenario-UnsavedOnClose {
+  "unsaved changes: the X button asks first; No keeps the document, Yes exits"
+  $h = Start-App
+  [S]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400
+  Send-Text $h "keep me"
+  Start-Sleep -Milliseconds 100
+  [S]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null   # WM_CLOSE
+  $d = Wait-Dialog "Rusty NotePad"
+  Check "X on a dirty document prompts" ($d -ne [IntPtr]::Zero) "no dialog"
+  if ($d -eq [IntPtr]::Zero) { Stop-App; return }
+  Answer $d 7   # No: keep the document, stay open
+  Start-Sleep -Milliseconds 200
+  Check "No keeps the window open" (-not $script:p.HasExited) "the process exited"
+  Check "No keeps the document dirty" (Wait-TitleLike $h "*Untitled*") ("got '" + (Title $h) + "'")
+  # Now Yes: it should exit. NOTE: today this path posts WM_QUIT without
+  # DestroyWindow, so the bundle is never freed - the teardown bug on the
+  # plan's post-alignment list (B). Once `close()` is ported, replace the
+  # exit check below with one that proves WM_NCDESTROY ran.
+  [S]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  $d = Wait-Dialog "Rusty NotePad"
+  if ($d -ne [IntPtr]::Zero) { Answer $d 6 }
+  Start-Sleep -Milliseconds 1200; $p.Refresh()
+  Check "Yes exits" $p.HasExited "still running after Yes"
+  if ($p.HasExited) { $script:p = $null } else { Stop-App }
+}
+
+function Scenario-AboutAndHelp {
+  "Help > About, and a pure command reaches the app"
+  $h = Start-App
+  Cmd $h About
+  $d = Wait-Dialog "About Rusty NotePad"
+  Check "About box appears" ($d -ne [IntPtr]::Zero) "no About dialog"
+  if ($d -ne [IntPtr]::Zero) { Answer $d 1; Wait-Gone $d | Out-Null }
+  Stop-App
+}
+
+function Scenario-IdleIsIdle {
+  "an idle window paints nothing (no WM_PAINT storm)"
+  $h = Start-App
+  Start-Sleep -Milliseconds 800
+  $p.Refresh(); $t0 = $p.TotalProcessorTime.TotalMilliseconds
+  Start-Sleep -Milliseconds 2000
+  $p.Refresh(); $cpu = $p.TotalProcessorTime.TotalMilliseconds - $t0
+  # A storming WM_PAINT loop is ~90 frames/s of D2D work: hundreds of ms
+  # over 2 s. An idle app wakes only for the caret blink: a few ms at most.
+  Check "idle CPU under 2 s is negligible" ($cpu -lt 60) ("used $([Math]::Round($cpu)) ms of CPU while idle")
+  Stop-App
+}
+
+function Scenario-CleanClose {
+  "a clean document closes without a prompt"
+  $h = Start-App
+  Start-Sleep -Milliseconds 300
+  [S]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null   # WM_CLOSE
+  Start-Sleep -Milliseconds 1200; $p.Refresh()
+  Check "exited without a prompt" $p.HasExited "still running"
+  if ($p.HasExited) { $script:p = $null } else { Stop-App }
+}
+
+# ---- run ------------------------------------------------------------------
+
+try {
+  Scenario-LaunchAndTitle
+  Scenario-TypingAndCaret
+  Scenario-SelectionHighlight
+  Scenario-Clipboard
+  Scenario-PasteClean
+  Scenario-SaveAndOpen
+  Scenario-UnsavedOnClose
+  Scenario-AboutAndHelp
+  Scenario-IdleIsIdle
+  Scenario-CleanClose
+} catch {
+  "  FAIL  harness error: $_"
+  if ($script:p) { Shot ($script:p.MainWindowHandle) "error" }
+  $script:failures++
+} finally {
+  Stop-App
+}
+if ($script:failures -gt 0) { "`n$($script:failures) check(s) failed. Screenshots, if any: $ShotDir\"; exit 1 }
+"`nall checks passed."
+exit 0

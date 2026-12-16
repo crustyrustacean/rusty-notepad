@@ -1716,6 +1716,31 @@ mod tests {
         assert_eq!(Command::PasteClean.id(), 204);
     }
 
+    /// tools/smoke.ps1 posts WM_COMMAND with these numbers, taken from its
+    /// own `$Ids` table. This is the one place the two are held together:
+    /// when a command is added or renumbered, change both, and this test
+    /// names the table that drifted.
+    #[test]
+    fn smoke_ids_match_command_ids() {
+        let smoke_table: &[(Command, u32)] = &[
+            (Command::FileNew, 100),
+            (Command::FileOpen, 101),
+            (Command::FileSave, 102),
+            (Command::Exit, 103),
+            (Command::Cut, 200),
+            (Command::Copy, 201),
+            (Command::Paste, 202),
+            (Command::SelectAll, 203),
+            (Command::PasteClean, 204),
+            (Command::About, 500),
+        ];
+        for (command, id) in smoke_table {
+            assert_eq!(command.id(), *id, "tools/smoke.ps1 $Ids drifted for {command:?}");
+        }
+        // Every command is in the table, so a new one cannot be forgotten.
+        assert_eq!(smoke_table.len(), Command::ALL.len(), "a command is missing from the smoke $Ids table");
+    }
+
     // ---- word selection ---------------------------------------------------
 
     /// Selects the word under `index`, as a char range.

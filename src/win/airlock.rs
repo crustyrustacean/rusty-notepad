@@ -12,13 +12,14 @@ use windows::Win32::{
         GetKeyState, SetFocus, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_SHIFT,
         VK_UP,
     },
+    Foundation::RECT,
     UI::WindowsAndMessaging::{
         CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, KillTimer, MB_ICONWARNING,
-        MB_OK, MB_YESNO, MessageBoxW, PostQuitMessage, SetTimer, SetWindowLongPtrW,
-        SetWindowTextW, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_KILLFOCUS, WM_KEYDOWN,
-        WM_CAPTURECHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-        WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER,
-        IDYES,
+        MB_OK, MB_YESNO, MessageBoxW, PostQuitMessage, SWP_NOZORDER, SetTimer, SetWindowLongPtrW,
+        SetWindowPos, SetWindowTextW, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED,
+        WM_KILLFOCUS, WM_KEYDOWN, WM_CAPTURECHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
+        WM_SETFOCUS, WM_SIZE, WM_TIMER, IDYES,
     },
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
@@ -174,7 +175,7 @@ fn wndproc_inner(
             // Clicking the client area also takes keyboard focus.
             let _ = unsafe { SetFocus(Some(hwnd)) };
             let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-            let hit = hit_test(bundle_ptr, lparam);
+            let hit = hit_test(hwnd, bundle_ptr, lparam);
             let b = unsafe { &mut *bundle_ptr };
             if let Some(utf16) = hit {
                 // A double-click reports the second press as its own message.
@@ -195,7 +196,7 @@ fn wndproc_inner(
 
         WM_MOUSEMOVE => {
             let b = unsafe { &mut *bundle_ptr };
-            if b.selecting && let Some(utf16) = hit_test(bundle_ptr, lparam) {
+            if b.selecting && let Some(utf16) = hit_test(hwnd, bundle_ptr, lparam) {
                 let index = app::char_index_at(&b.state, utf16 as usize);
                 let effect = app::handle_drag(&mut b.state, index);
                 finish_caret_move(hwnd, b, effect);
@@ -229,6 +230,37 @@ fn wndproc_inner(
             Ok(LRESULT(0))
         }
 
+        // The window moved to a monitor of a different scale. The geometry
+        // is all in DIPs (goal_x, scroll_y, view_height) so only the render
+        // target cares: drop it, and the next paint rebuilds at the new DPI.
+        // The reflow that follows can move the caret's line, so reveal it.
+        WM_DPICHANGED => {
+            let b = unsafe { &mut *bundle_ptr };
+            b.renderer.dpi_changed();
+            b.state.forget_caret();
+            // lParam points at Windows' suggested RECT for the new scale.
+            // A null lParam is not a RECT - a message posted from outside
+            // the process (a test harness, say) cannot carry a pointer that
+            // is valid here - so it is ignored rather than dereferenced.
+            if lparam.0 != 0 {
+                // SAFETY: for a genuine WM_DPICHANGED, lParam points at a
+                // RECT owned by the sender, valid for this call.
+                let r = unsafe { &*(lparam.0 as *const RECT) };
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        None,
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_NOZORDER,
+                    )
+                };
+            }
+            Ok(LRESULT(0))
+        }
+
         WM_SIZE => {
             let w = (lparam.0 & 0xFFFF) as u16 as i32;
             let h = ((lparam.0 >> 16) & 0xFFFF) as u16 as i32;
@@ -237,7 +269,7 @@ fn wndproc_inner(
             b.state.forget_caret(); // reflow moves the caret's line
             b.renderer.resize(hwnd, w, h)?;
             // Client height in DIPs, so the app can reason about the view.
-            let (dpi_x, dpi_y) = b.renderer.dpi();
+            let (dpi_x, dpi_y) = b.renderer.dpi(hwnd);
             b.state.view_height = h as f32 * 96.0 / dpi_y;
             b.state.view_width = w as f32 * 96.0 / dpi_x;
             app::clamp_scroll(&mut b.state);
@@ -316,17 +348,17 @@ fn move_vertical(b: &mut WindowBundle, up: bool, extend: bool) -> Effect {
 use super::clipboard;
 
 /// Client-area pixel coordinates of a mouse message, as DIPs.
-fn client_dips(bundle_ptr: *mut WindowBundle, lparam: LPARAM) -> (f32, f32) {
+fn client_dips(hwnd: HWND, bundle_ptr: *mut WindowBundle, lparam: LPARAM) -> (f32, f32) {
     let px = (lparam.0 & 0xFFFF) as u16 as i32;
     let py = ((lparam.0 >> 16) & 0xFFFF) as u16 as i32;
     // SAFETY: `bundle_ptr` is valid for the duration of a WndProc call.
-    let (dpi_x, dpi_y) = unsafe { (*bundle_ptr).renderer.dpi() };
+    let (dpi_x, dpi_y) = unsafe { (*bundle_ptr).renderer.dpi(hwnd) };
     (px as f32 * 96.0 / dpi_x, py as f32 * 96.0 / dpi_y)
 }
 
 /// The text position under a mouse message, in UTF-16 units.
-fn hit_test(bundle_ptr: *mut WindowBundle, lparam: LPARAM) -> Option<u32> {
-    let (x, y) = client_dips(bundle_ptr, lparam);
+fn hit_test(hwnd: HWND, bundle_ptr: *mut WindowBundle, lparam: LPARAM) -> Option<u32> {
+    let (x, y) = client_dips(hwnd, bundle_ptr, lparam);
     // SAFETY: `bundle_ptr` is valid for the duration of a WndProc call.
     let b = unsafe { &*bundle_ptr };
     b.renderer.hit_test(x, y, b.state.scroll_y)
@@ -355,6 +387,24 @@ fn dispatch_command(hwnd: HWND, b: &mut WindowBundle, command: Command) -> (Effe
     }
     let effect = app::handle_command(&mut b.state, command);
     (effect, b.state.title())
+}
+
+/// Copies the title out of the state (a pure function of it, `app::title`)
+/// and sets it. Owned data; no borrow survives the call. Called once at
+/// startup - otherwise the window shows the bootstrap caption until the
+/// first Effect::Changed - and the natural home of the boilerplate's
+/// unconditional `refresh_title` once that pattern is ported.
+pub(super) fn refresh_title(hwnd: HWND) {
+    // SAFETY: valid from WM_NCCREATE through WM_NCDESTROY (see `bundle`).
+    let b = unsafe { bundle(hwnd) };
+    if b.is_null() {
+        return;
+    }
+    // SAFETY: `b` was parked at WM_NCCREATE (before CreateWindowExW returns,
+    // which is before this runs) and is freed only at WM_NCDESTROY. Read
+    // only; the String is cloned out before SetWindowTextW, which cannot pump.
+    let title = unsafe { &*b }.state.title();
+    let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(title)) };
 }
 
 fn execute(hwnd: HWND, effect: Effect, title: &str) {

@@ -7,6 +7,7 @@
 
 use windows::core::{HRESULT, Result};
 use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::Graphics::Direct2D::{
@@ -128,7 +129,7 @@ impl D2dRenderer {
     /// app clamps and reveals against the fresh measurements in between, and
     /// `draw` then paints at whatever scroll offset it settled on.
     pub fn layout(&mut self, hwnd: HWND, wide: &[u16]) -> Result<()> {
-        let (dpi_x, dpi_y) = self.dpi();
+        let (dpi_x, dpi_y) = self.dpi(hwnd);
         let (cw, ch) = client_px(hwnd)?;
 
         // First paint can arrive before any WM_SIZE.
@@ -302,14 +303,37 @@ impl D2dRenderer {
         Some(m.textPosition + if trailing.as_bool() { m.length } else { 0 })
     }
 
-    pub fn dpi(&self) -> (f32, f32) {
-        let mut x = 0.0f32;
-        let mut y = 0.0f32;
+    /// DIPs per inch. With a target, the target's. Without one - which is
+    /// the case on the FIRST frame, because `layout` runs before `draw`
+    /// creates the target - the WINDOW's, from `GetDpiForWindow`.
+    ///
+    /// Falling back to a flat 96 here (what this did before the DPI port)
+    /// is wrong by the scale factor on any scaled monitor: the first frame
+    /// lays out at 96 and draws at the real DPI, so text is wrong-sized for
+    /// one paint and snaps on the next. Invisible in a screenshot taken
+    /// after the second paint; very visible as a flicker at 150% or 200%.
+    pub fn dpi(&self, hwnd: HWND) -> (f32, f32) {
         match &self.target {
-            Some(t) => unsafe { t.rt.GetDpi(&mut x, &mut y) },
-            None => unsafe { self.factory.GetDesktopDpi(&mut x, &mut y) },
+            Some(t) => {
+                let (mut x, mut y) = (0.0f32, 0.0f32);
+                // SAFETY: out-pointers to initialized locals; `t` is live.
+                unsafe { t.rt.GetDpi(&mut x, &mut y) };
+                (x, y)
+            }
+            None => {
+                // SAFETY: plain Win32 query. Returns 0 for a null hwnd - not
+                // 96 - and 0 would divide by zero downstream.
+                let dpi = unsafe { GetDpiForWindow(hwnd) };
+                let dpi = if dpi == 0 { 96 } else { dpi };
+                (dpi as f32, dpi as f32)
+            }
         }
-        (x, y)
+    }
+
+    /// The window moved to a monitor of a different scale (WM_DPICHANGED):
+    /// drop the target so the next paint rebuilds it at the new DPI.
+    pub fn dpi_changed(&mut self) {
+        self.target = None;
     }
 
     /// Overall metrics of the current layout, or `None` without one.
