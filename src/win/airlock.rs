@@ -15,21 +15,25 @@ use windows::Win32::{
         VK_UP,
     },
     UI::WindowsAndMessaging::{
-        CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, IDYES, KillTimer,
-        MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW, PostQuitMessage, SWP_NOZORDER, SetTimer,
-        SetWindowLongPtrW, SetWindowPos, SetWindowTextW, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
-        WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
-        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY,
-        WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER,
+        CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, KillTimer,
+        PostQuitMessage, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+        WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
+        WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+        WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER,
     },
 };
-use windows::core::{HSTRING, Result, w};
+use windows::core::{HSTRING, Result};
 
 use super::d2d::{self, D2dRenderer};
+use super::message::Answer;
 use crate::app::{self, AppState, Command, Effect, Move, byte_offset};
 
 pub struct WindowBundle {
     pub state: AppState,
+    /// How the file on disk was laid out (line endings, BOM), remembered
+    /// from the read so saving puts it back. A fact about bytes, so the
+    /// app never sees it. Set in open_path and nowhere else ([PAIN] #40).
+    pub file_layout: super::file::Layout,
     pub renderer: D2dRenderer,
     /// Presentation-only: whether the caret is drawn this frame.
     pub caret_visible: bool,
@@ -451,6 +455,161 @@ fn wndproc_inner(
     }
 }
 
+/// File > New: gate, then reset. The gate is the whole point - the app
+/// never discards a document on its own.
+fn new_file(hwnd: HWND) {
+    if may_discard(hwnd, app::Pending::New) {
+        let (effect, title) = bundle(hwnd)
+            .with_bundle(|b| {
+                b.state.reset();
+                (Effect::Changed, b.state.title())
+            })
+            .unwrap_or((Effect::Nothing, String::new()));
+        execute(hwnd, effect, &title);
+    }
+}
+
+/// File > Open: gate, then the platform work. The read is the floor's
+/// (win/file.rs); the app only records the result.
+fn open_file(hwnd: HWND) {
+    if !may_discard(hwnd, app::Pending::Open) {
+        return;
+    }
+    // TODO(4): a real Open dialog. Until then, the one path the smoke
+    // test and the old hardcoding agree on.
+    open_path(hwnd, std::path::PathBuf::from("rusty-notes.txt"));
+}
+
+/// Reads `path` and installs it. [PAIN] #40: this is THE door through
+/// which text becomes the document from a file, so the floor's record of
+/// the file's layout is set here and nowhere else - New must not inherit
+/// the previous file's BOM or line endings.
+fn open_path(hwnd: HWND, path: std::path::PathBuf) {
+    let (effect, title) = bundle(hwnd)
+        .with_bundle(|b| {
+            let effect = match super::file::read(&path) {
+                Ok(file) => {
+                    b.file_layout = file.layout;
+                    app::handle_open_done(
+                        &mut b.state,
+                        file.text,
+                        path.to_string_lossy().into_owned(),
+                    )
+                }
+                Err(kind) => app::handle_open_failed(
+                    &mut b.state,
+                    &app::Incident::OpenFailed {
+                        path: path.clone(),
+                        kind,
+                    },
+                ),
+            };
+            (effect, b.state.title())
+        })
+        .unwrap_or((Effect::Nothing, String::new()));
+    execute(hwnd, effect, &title);
+}
+
+/// File > Save: write to the document's file (or ask for a name when it
+/// has none), and tell the app how it went. A failed write keeps the
+/// document dirty - handle_save_done is only called after a real write.
+fn save_file(hwnd: HWND) {
+    // Owned copies; the borrow ends here.
+    let (target, text, layout) = bundle(hwnd)
+        .with_bundle(|b| {
+            (
+                b.state.save_target(),
+                b.state.document.clone(),
+                b.file_layout,
+            )
+        })
+        .unwrap_or((None, String::new(), super::file::Layout::NEW));
+    let path = match target {
+        Some(path) => std::path::PathBuf::from(path),
+        None => {
+            // TODO(4): Save As dialog. Until then, the fixed path.
+            std::path::PathBuf::from("rusty-notes.txt")
+        }
+    };
+    let doc = super::file::Text { text, layout };
+    let (effect, title) = bundle(hwnd)
+        .with_bundle(|b| {
+            let effect = match super::file::write(&path, &doc) {
+                Ok(()) => app::handle_save_done(&mut b.state, path.to_string_lossy().into_owned()),
+                Err(kind) => app::handle_save_failed(
+                    &mut b.state,
+                    &app::Incident::SaveFailed {
+                        path: path.clone(),
+                        kind,
+                    },
+                ),
+            };
+            (effect, b.state.title())
+        })
+        .unwrap_or((Effect::Nothing, String::new()));
+    execute(hwnd, effect, &title);
+}
+
+/// The gate every discarding request passes through. Returns true when
+/// the caller may go ahead.
+///
+/// [PAIN] #21: the box PUMPS. The window may be gone when it returns, so
+/// every access below is a fresh `bundle(hwnd)`, never a copy from above.
+fn may_discard(hwnd: HWND, intent: app::Pending) -> bool {
+    let verdict = bundle(hwnd)
+        .with_bundle(|b| app::discard_verdict(&mut b.state, intent))
+        .unwrap_or(app::Verdict::Refused);
+    match verdict {
+        app::Verdict::Proceed => true,
+        app::Verdict::Refused => false,
+        app::Verdict::Ask(question) => {
+            let consent = match super::message::ask(hwnd, &question) {
+                Answer::Yes => app::Consent::SaveAndProceed,
+                Answer::No => app::Consent::DiscardAndProceed,
+                Answer::Cancel => app::Consent::Cancel,
+            };
+            // If the window died under the box, `with_bundle` is None ->
+            // Stale -> the caller does nothing to a freed window.
+            let outcome = bundle(hwnd)
+                .with_bundle(|b| app::handle_consent(&mut b.state, consent))
+                .unwrap_or(app::ConsentOutcome::Stale);
+            if !matches!(outcome, app::ConsentOutcome::Proceed) {
+                return false;
+            }
+            // Yes = save first. `handle_consent` refuses Save-and-proceed
+            // for an UNTITLED document (no Save As dialog yet), so getting
+            // here with SaveAndProceed means the document HAS a name. If
+            // the save fails, the whole request is off - the document is
+            // still on screen, still dirty.
+            if matches!(consent, app::Consent::SaveAndProceed) {
+                let (effect, title) = bundle(hwnd)
+                    .with_bundle(|b| {
+                        (
+                            app::handle_command(&mut b.state, Command::FileSave),
+                            b.state.title(),
+                        )
+                    })
+                    .unwrap_or((Effect::Nothing, String::new()));
+                execute(hwnd, effect, &title);
+                return bundle(hwnd)
+                    .with_bundle(|b| !b.state.dirty)
+                    .unwrap_or(false);
+            }
+            true
+        }
+    }
+}
+
+/// The X button, Alt+F4, File > Exit: gate, then destroy the window.
+/// DestroyWindow is what makes WM_DESTROY post the quit and WM_NCDESTROY
+/// free the bundle - PostQuitMessage alone skipped both (fix-list B).
+fn close(hwnd: HWND) {
+    if may_discard(hwnd, app::Pending::Close) {
+        // SAFETY: plain Win32 call; the handle is valid for this WndProc.
+        let _ = unsafe { DestroyWindow(hwnd) };
+    }
+}
+
 /// UTF-16 text position of a char index.
 fn utf16_at(s: &AppState, char_index: usize) -> usize {
     s.document[..byte_offset(&s.document, char_index)]
@@ -515,8 +674,18 @@ fn dispatch_command(hwnd: HWND, b: &mut WindowBundle, command: Command) -> (Effe
         Command::PasteClean => Some(true),
         _ => None,
     } {
-        let Some(text) = clipboard::get_text(hwnd) else {
-            return (Effect::Nothing, String::new());
+        let text = match clipboard::get_text(hwnd) {
+            // Open, but no text: nothing to paste, not an error.
+            Ok(None) => return (Effect::Nothing, String::new()),
+            Ok(Some(text)) => text,
+            // Busy: the user should know why Paste did nothing.
+            Err(e) => {
+                let incident = match clipboard::classify(&e) {
+                    Some(clipboard::ClipboardError::Busy) => app::Incident::ClipboardBusy,
+                    None => app::Incident::ClipboardFailed { operation: "Paste" },
+                };
+                return (Effect::Report(app::describe(&incident)), b.state.title());
+            }
         };
         return (
             app::handle_paste(&mut b.state, &text, clean),
@@ -562,44 +731,40 @@ fn execute(hwnd: HWND, effect: Effect, title: &str) {
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
         }
         Effect::Nothing => {}
-        Effect::ConfirmDiscard => {
-            // SAFETY: `hwnd` is valid; the strings live for the call. The
-            // box pumps - see the function comment for why that is fine.
-            let answer = unsafe {
-                MessageBoxW(
-                    Some(hwnd),
-                    &HSTRING::from("Discard unsaved changes?"),
-                    w!("Rusty NotePad"),
-                    MB_YESNO | MB_ICONWARNING,
-                )
-            };
-            if answer == IDYES {
-                // SAFETY: no preconditions. (Fix-list item B: this should
-                // DestroyWindow so WM_DESTROY posts the quit and the bundle
-                // is freed; the `close()` port in Wave 2 replaces it.)
-                unsafe { PostQuitMessage(0) };
-            }
+        Effect::Report(error) => {
+            // The app decided the wording (app::describe); this only shows
+            // it. One button, so the answer is not interesting.
+            super::message::show(hwnd, &error);
         }
+        Effect::NewDocument => new_file(hwnd),
+        Effect::OpenDocument => open_file(hwnd),
+        Effect::SaveDocument => save_file(hwnd),
         Effect::About => {
-            // SAFETY: `hwnd` is valid; the strings live for the call.
-            unsafe {
-                MessageBoxW(
-                    Some(hwnd),
-                    &HSTRING::from("Rusty NotePad -- built on the win32 floor"),
-                    w!("About Rusty NotePad"),
-                    MB_OK,
-                )
-            };
+            super::message::show(
+                hwnd,
+                &app::AppError {
+                    title: "About Rusty NotePad".to_owned(),
+                    message: "Rusty NotePad -- built on the win32 floor".to_owned(),
+                    severity: app::Severity::Info,
+                    question: None,
+                },
+            );
         }
-        Effect::Quit => {
-            // SAFETY: no preconditions. (Same note as ConfirmDiscard: the
-            // Wave 2 `close()` port turns this into DestroyWindow.)
-            unsafe { PostQuitMessage(0) };
-        }
+        Effect::Quit => close(hwnd),
         Effect::CopyToClipboard(text) => {
             // The clipboard is shared; a failure here is not worth a dialog.
             // (The typed-errors item gives this a Report instead of `let _`.)
-            let _ = clipboard::set_text(hwnd, &text);
+            // A failed copy must not be silent: the user chose Copy and
+            // nothing happened. The app words it (ClipboardBusy is the
+            // only failure `set_text` classifies as such).
+            if let Err(e) = clipboard::set_text(hwnd, &text) {
+                let incident = match clipboard::classify(&e) {
+                    Some(clipboard::ClipboardError::Busy) => app::Incident::ClipboardBusy,
+                    None => app::Incident::ClipboardFailed { operation: "Copy" },
+                };
+                let error = app::describe(&incident);
+                super::message::show(hwnd, &error);
+            }
         }
     }
 }

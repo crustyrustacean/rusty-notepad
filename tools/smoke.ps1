@@ -32,6 +32,8 @@ Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System; using System.Runtime.InteropServices; using System.Text;
 public class S {
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hw, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hw, StringBuilder sb, int n);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
@@ -44,6 +46,7 @@ public class S {
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; public POINT(int x, int y) { X = x; Y = y; } }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
 }
@@ -115,6 +118,23 @@ function Wait-Dialog($title) {
   for ($i = 0; $i -lt 60; $i++) { $d = [S]::FindWindow("#32770", $title); if ($d -ne [IntPtr]::Zero) { return $d }; Start-Sleep -Milliseconds 100 }
   return [IntPtr]::Zero
 }
+# Any message box belonging to OUR process, whatever its title. FindWindow
+# only matches by class+title, so enumerate top-level windows and keep the
+# #32770s whose owner pid is ours.
+function Find-OwnDialog {
+  $script:ownDialog = [IntPtr]::Zero
+  $cb = [S+EnumProc]{ param($hw, $l)
+    $procId = [uint32]0; [void][S]::GetWindowThreadProcessId($hw, [ref]$procId)
+    $sb = New-Object System.Text.StringBuilder 64; [void][S]::GetClassName($hw, $sb, 64)
+    if ($script:p -and $procId -eq $script:p.Id -and $sb.ToString() -eq "#32770") { $script:ownDialog = $hw; return $false }
+    return $true }
+  [void][S]::EnumWindows($cb, [IntPtr]::Zero)
+  return $script:ownDialog
+}
+function Wait-OwnDialog {
+  for ($i = 0; $i -lt 60; $i++) { $d = Find-OwnDialog; if ($d -ne [IntPtr]::Zero) { return $d }; Start-Sleep -Milliseconds 100 }
+  return [IntPtr]::Zero
+}
 function Wait-Gone($d) {
   for ($i = 0; $i -lt 60; $i++) { if (-not [S]::IsWindow($d)) { return $true }; Start-Sleep -Milliseconds 100 }
   return $false
@@ -124,6 +144,15 @@ function Answer($d, $id) { [S]::PostMessage($d, 0x111, [IntPtr]$id, [IntPtr]::Ze
 
 # Posts WM_COMMAND for a named command (see $Ids).
 function Cmd($h, $name) { [S]::PostMessage($h, 0x111, [IntPtr]$Ids[$name], [IntPtr]::Zero) | Out-Null }
+# File > New on a DIRTY document asks "Save changes?" (the triad). Answer
+# No = discard and go ahead. $answer: 6 Yes, 7 No, 2 Cancel.
+function New-Discarding($h, $answer = 7) {
+  Cmd $h FileNew
+  $d = Wait-OwnDialog
+  if ($d -eq [IntPtr]::Zero) { return $false }
+  Answer $d $answer
+  return $true
+}
 # Posts a WM_KEYDOWN / WM_KEYUP pair for a virtual-key code.
 function Key($h, $vk) {
   [S]::PostMessage($h, 0x100, [IntPtr]$vk, [IntPtr]::Zero) | Out-Null
@@ -270,8 +299,9 @@ function Scenario-LaunchAndTitle {
   Check "fresh title" (Wait-Title $h $Clean) ("got '" + (Title $h) + "'")
   Send-Text $h "hello"
   Check "typing dirties the title" (Wait-TitleLike $h "*Untitled*") ("got '" + (Title $h) + "'")
-  Cmd $h FileNew
-  Check "New clears the dirty flag" (Wait-Title $h $Clean) ("got '" + (Title $h) + "'")
+  $asked = New-Discarding $h 7
+  Check "New on a dirty document asks first" $asked "no dialog"
+  Check "New (No: discard) clears the dirty flag" (Wait-Title $h $Clean) ("got '" + (Title $h) + "'")
   Stop-App
 }
 
@@ -351,7 +381,7 @@ function Scenario-Clipboard {
   Cmd $h Copy; Start-Sleep -Milliseconds 200
   $got = Clipboard-Text
   Check "Copy put the selection on the clipboard" ($got -eq "clip-me") ("clipboard holds '$got'")
-  Cmd $h FileNew
+  New-Discarding $h 7 | Out-Null
   Check "New resets to a clean Untitled" (Wait-Title $h $Clean) ("got '" + (Title $h) + "'")
   Cmd $h Paste; Start-Sleep -Milliseconds 200
   Check "Paste dirties the document" (Wait-TitleLike $h "*Untitled*") ("got '" + (Title $h) + "'")
@@ -401,28 +431,41 @@ function Scenario-SaveAndOpen {
 }
 
 function Scenario-UnsavedOnClose {
-  "unsaved changes: the X button asks first; No keeps the document, Yes exits"
+  "unsaved changes: the X button asks first; Cancel keeps everything, No discards and exits"
   $h = Start-App
   [S]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400
   Send-Text $h "keep me"
   Start-Sleep -Milliseconds 100
   [S]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null   # WM_CLOSE
-  $d = Wait-Dialog "Rusty NotePad"
+  $d = Wait-OwnDialog
   Check "X on a dirty document prompts" ($d -ne [IntPtr]::Zero) "no dialog"
   if ($d -eq [IntPtr]::Zero) { Stop-App; return }
-  Answer $d 7   # No: keep the document, stay open
+  # CANCEL is the button that did not exist before the triad. It must keep
+  # the window AND the document exactly as they were. (The X on the dialog
+  # and Escape also report IDCANCEL.)
+  Answer $d 2
   Start-Sleep -Milliseconds 200
-  Check "No keeps the window open" (-not $script:p.HasExited) "the process exited"
-  Check "No keeps the document dirty" (Wait-TitleLike $h "*Untitled*") ("got '" + (Title $h) + "'")
-  # Now Yes: it should exit. NOTE: today this path posts WM_QUIT without
-  # DestroyWindow, so the bundle is never freed - the teardown bug on the
-  # plan's post-alignment list (B). Once `close()` is ported, replace the
-  # exit check below with one that proves WM_NCDESTROY ran.
+  Check "Cancel keeps the window open" (-not $script:p.HasExited) "the process exited after Cancel"
+  Check "Cancel keeps the document dirty" (Wait-TitleLike $h "*Untitled*") ("got '" + (Title $h) + "'")
+  Check "Cancel leaves no dialog up" ((Find-OwnDialog) -eq [IntPtr]::Zero) "a dialog is still up"
+  # YES on an UNTITLED document cannot save (no Save As dialog yet): the
+  # request is cancelled, the window stays, nothing is lost.
+  [S]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null   # WM_CLOSE
+  $d = Wait-OwnDialog
+  Check "X on a dirty document prompts again" ($d -ne [IntPtr]::Zero) "no dialog the second time"
+  if ($d -eq [IntPtr]::Zero) { Stop-App; return }
+  Answer $d 6
+  Start-Sleep -Milliseconds 300
+  Check "Yes on an untitled document keeps the window open" (-not $script:p.HasExited) "the process exited: nothing was saved, so nothing may be discarded"
+  # NO = discard and exit. This is the real teardown now: close() calls
+  # DestroyWindow, so WM_DESTROY posts the quit and WM_NCDESTROY frees the
+  # bundle (fix-list B). We prove the window handle itself is gone.
   [S]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-  $d = Wait-Dialog "Rusty NotePad"
-  if ($d -ne [IntPtr]::Zero) { Answer $d 6 }
+  $d = Wait-OwnDialog
+  if ($d -ne [IntPtr]::Zero) { Answer $d 7 }
   Start-Sleep -Milliseconds 1200; $p.Refresh()
-  Check "Yes exits" $p.HasExited "still running after Yes"
+  Check "No (discard) exits" $p.HasExited "still running after No"
+  Check "the window was destroyed, not just abandoned" (-not [S]::IsWindow($h)) "HWND still valid: teardown skipped WM_DESTROY"
   if ($p.HasExited) { $script:p = $null } else { Stop-App }
 }
 
@@ -433,6 +476,16 @@ function Scenario-AboutAndHelp {
   $d = Wait-Dialog "About Rusty NotePad"
   Check "About box appears" ($d -ne [IntPtr]::Zero) "no About dialog"
   if ($d -ne [IntPtr]::Zero) { Answer $d 1; Wait-Gone $d | Out-Null }
+  Stop-App
+}
+
+function Scenario-CopyNothingIsSilent {
+  "clipboard: Copy with no selection is a silent no-op (no error box)"
+  $h = Start-App
+  Cmd $h Copy
+  Start-Sleep -Milliseconds 400
+  Check "no dialog after Copy with nothing selected" ((Find-OwnDialog) -eq [IntPtr]::Zero) "a dialog appeared"
+  Check "window is still up" (-not $script:p.HasExited) "the process exited"
   Stop-App
 }
 
@@ -469,6 +522,7 @@ try {
   Scenario-PasteClean
   Scenario-SaveAndOpen
   Scenario-UnsavedOnClose
+  Scenario-CopyNothingIsSilent
   Scenario-AboutAndHelp
   Scenario-IdleIsIdle
   Scenario-CleanClose

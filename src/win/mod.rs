@@ -5,7 +5,9 @@
 mod airlock;
 mod clipboard;
 mod d2d;
+mod file;
 mod menu;
+mod message;
 
 use windows::Win32::{
     Graphics::Gdi::HBRUSH,
@@ -65,6 +67,7 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
 
     let bundle = Box::new(airlock::WindowBundle {
         state: app::AppState::default(),
+        file_layout: file::Layout::NEW,
         renderer: d2d::D2dRenderer::new()?,
         caret_visible: true,
         focused: false,

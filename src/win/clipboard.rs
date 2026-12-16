@@ -76,16 +76,25 @@ pub fn set_text(hwnd: HWND, text: &str) -> Result<()> {
     Result::Ok(())
 }
 
-/// Reads the clipboard's plain text. `None` when it holds no text.
-pub fn get_text(hwnd: HWND) -> Option<String> {
-    let _open = open(hwnd)?;
+/// Reads the clipboard's plain text.
+///
+/// `Ok(None)` means the clipboard is open and holds no text - nothing to
+/// paste, which is not an error. `Err` means the clipboard could not be
+/// opened at all: another process is holding it, and `classify` says so in
+/// plain terms so the app never sees an HRESULT.
+pub fn get_text(hwnd: HWND) -> Result<Option<String>> {
+    let Some(_open) = open(hwnd) else {
+        return Err(Error::from(E_CLIPBOARD_BUSY));
+    };
     // SAFETY: plain Win32 call; the clipboard is open.
     // Returns Ok when the format is available, Err when it is not.
     if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32) }.is_err() {
-        return None;
+        return Ok(None);
     }
     // SAFETY: plain Win32 call; the clipboard is open.
-    let handle = unsafe { GetClipboardData(CF_UNICODETEXT.0 as u32) }.ok()?;
+    let Some(handle) = (unsafe { GetClipboardData(CF_UNICODETEXT.0 as u32) }).ok() else {
+        return Ok(None);
+    };
     // The handle is valid only while the clipboard is open, so the text
     // is copied out before `_open` drops.
     // SAFETY: `handle` is a clipboard-owned block of at least GlobalSize
@@ -93,13 +102,20 @@ pub fn get_text(hwnd: HWND) -> Option<String> {
     unsafe {
         let src = GlobalLock(HGLOBAL(handle.0)) as *const u16;
         if src.is_null() {
-            return None;
+            return Ok(None);
         }
         let units = wide_units_until_nul(src, GlobalSize(HGLOBAL(handle.0)) / 2);
         let text = String::from_utf16_lossy(std::slice::from_raw_parts(src, units));
         let _ = GlobalUnlock(HGLOBAL(handle.0));
-        Some(text)
+        Ok(Some(text))
     }
+}
+
+/// Classifies a clipboard failure in plain terms. `None` for a failure
+/// that is not "busy" - the caller reports it generically rather than
+/// telling the user to retry something that will not help.
+pub fn classify(e: &Error) -> Option<ClipboardError> {
+    (e.code() == E_CLIPBOARD_BUSY).then_some(ClipboardError::Busy)
 }
 
 /// Number of UTF-16 code units before the first NUL, at most `max`.
@@ -107,4 +123,52 @@ fn wide_units_until_nul(src: *const u16, max: usize) -> usize {
     // SAFETY: caller guarantees `src` points to at least `max` units.
     let slice = unsafe { std::slice::from_raw_parts(src, max) };
     slice.iter().position(|&u| u == 0).unwrap_or(max)
+}
+
+// ---------------------------------------------------------------------------
+// Why a read failed, in plain terms. The airlock maps this to an
+// app::Incident; no HRESULT crosses into the app.
+// ---------------------------------------------------------------------------
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardError {
+    /// Another process holds the clipboard and did not give it up during
+    /// the retries. Nothing can be read or written until it does.
+    Busy,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::E_FAIL;
+
+    /// The error a busy clipboard produces, as the airlock should classify
+    /// it: E_CLIPBOARD_BUSY and nothing else.
+    #[test]
+    fn busy_is_the_only_error_the_reader_produces() {
+        let e = Error::from(E_CLIPBOARD_BUSY);
+        assert_eq!(classify(&e), Some(ClipboardError::Busy));
+        // A generic failure is not "busy" - it is not something the user
+        // can retry, so it must not be reported as such.
+        assert_eq!(classify(&Error::from(E_FAIL)), None);
+    }
+
+    /// `wide_units_until_nul` stops at the first NUL and never runs past
+    /// `max`: a clipboard block is exactly as long as GlobalSize says.
+    #[test]
+    fn wide_units_stops_at_nul_and_at_max() {
+        let with_nul = [0x61u16, 0x62, 0, 0x63];
+        assert_eq!(wide_units_until_nul(with_nul.as_ptr(), 4), 2);
+        let no_nul = [0x61u16, 0x62, 0x63];
+        assert_eq!(wide_units_until_nul(no_nul.as_ptr(), 3), 3);
+    }
+
+    /// The round trip the smoke test exercises end to end: what goes in
+    /// as UTF-8 comes back out as UTF-8, including a surrogate pair.
+    #[test]
+    fn utf16_round_trips_through_the_block() {
+        let text = "curly \u{201C}quotes\u{201D} and \u{1F600}";
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let back = String::from_utf16_lossy(&wide);
+        assert_eq!(back, text);
+    }
 }

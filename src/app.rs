@@ -25,6 +25,11 @@ pub struct AppState {
     /// Caret index seen at the last paint. The caret is revealed only when
     /// this differs, so scrolling the view never pulls it back.
     caret_at_last_paint: Option<usize>,
+    /// A question is being asked: what we were trying to do when the
+    /// dirty document stopped us. The app remembers it (not the floor),
+    /// so the answer is matched against the app's own memory and a
+    /// second request arriving while the box is up can be refused.
+    pub pending: Option<Pending>,
 }
 
 impl AppState {
@@ -58,7 +63,15 @@ impl AppState {
         self.document.encode_utf16().collect()
     }
 
-    /// "{*}{filename} — Rusty NotePad", or Untitled when no filename.
+    /// What to call the document in a message: its file name, or Untitled.
+    pub fn doc_name(&self) -> String {
+        let file = self.file_name.as_deref().unwrap_or("Untitled");
+        std::path::Path::new(file)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file.to_owned())
+    }
+
     pub fn title(&self) -> String {
         let file = self.file_name.as_deref().unwrap_or("Untitled");
         let star = if self.dirty { "*" } else { "" };
@@ -223,6 +236,311 @@ pub const MENU: &[Menu] = &[
     },
 ];
 
+// ---------------------------------------------------------------------------
+// Errors
+//
+// The app words every message the user reads; the floor only classifies a
+// failure into an `Incident` - plain data, no std::io::Error or HRESULT
+// crosses - and `describe` turns that into an `AppError`, a pure function
+// with tests. The floor's `win/message.rs` shows the result and never
+// invents a word.
+// ---------------------------------------------------------------------------
+
+/// How serious an [`AppError`] is. The app picks the severity; the floor
+/// picks the icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// Something failed; nothing was lost.
+    Error,
+    /// Something might be wrong; the user decides.
+    Warning,
+    /// The app needs an answer before it can continue.
+    Question,
+    /// Nothing is wrong; the user asked to know something (About).
+    Info,
+}
+
+/// A question's shape, as the app specifies it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Question {
+    /// Two buttons: do it, or back out.
+    YesNo,
+    /// Three buttons, in the order the OS shows them: Yes, No, Cancel.
+    /// The app's wording decides what Yes and No MEAN; see
+    /// [`Incident::UnsavedChanges`], where Yes = save, No = don't.
+    YesNoCancel,
+}
+
+/// A message for the user, as data: everything the floor needs to show a
+/// dialog, and nothing that names a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppError {
+    /// The dialog's title: the operation that failed ("Open").
+    pub title: String,
+    /// What happened, in the user's terms.
+    pub message: String,
+    /// Drives the icon.
+    pub severity: Severity,
+    /// For a [`Severity::Question`]: which buttons. The app picks them
+    /// so the wording AND the choices are testable in one place.
+    pub question: Option<Question>,
+}
+
+impl AppError {
+    /// An error, which only acknowledges.
+    pub fn error(title: &str, message: String) -> Self {
+        Self {
+            title: title.to_owned(),
+            message,
+            severity: Severity::Error,
+            question: None,
+        }
+    }
+}
+
+/// What went wrong, in the app's vocabulary. The floor's job is to
+/// classify a failure into one of these; `describe` does the rest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Incident {
+    /// A file could not be read.
+    OpenFailed {
+        /// The file, for the message.
+        path: std::path::PathBuf,
+        /// The std classification, carried as plain data.
+        kind: std::io::ErrorKind,
+    },
+    /// A file could not be written.
+    SaveFailed {
+        /// The file, for the message.
+        path: std::path::PathBuf,
+        /// The std classification, carried as plain data.
+        kind: std::io::ErrorKind,
+    },
+    /// A dirty document is about to be discarded, and the user has not
+    /// said whether that is fine.
+    UnsavedChanges {
+        /// What to call the document ("Untitled", or its file name).
+        name: String,
+    },
+    /// Another process holds the clipboard and did not give it up. The
+    /// editor's own failure: there is nothing to paste until it does.
+    ClipboardBusy,
+    /// The clipboard could not be used for a reason that is not "busy".
+    /// The operation names the dialog: "Copy" or "Paste".
+    ClipboardFailed {
+        /// The command the user chose.
+        operation: &'static str,
+    },
+}
+
+/// Words an incident for the user. Pure: same incident, same message.
+///
+/// This is where the user-facing text lives, so it is where a test can
+/// read it. The floor's `execute` renders the result; it never invents a
+/// word.
+pub fn describe(incident: &Incident) -> AppError {
+    if let Incident::UnsavedChanges { name } = incident {
+        return AppError {
+            title: "Unsaved changes".to_owned(),
+            message: format!("Save changes to {name}?"),
+            severity: Severity::Question,
+            // The Notepad triad. Yes = save first, No = discard, Cancel =
+            // back out; the message is a question so Yes is unambiguously
+            // "save", not "go ahead".
+            question: Some(Question::YesNoCancel),
+        };
+    }
+    if let Incident::ClipboardBusy = incident {
+        return AppError::error(
+            "Paste",
+            "The clipboard is being used by another program. Try again in a moment.".to_owned(),
+        );
+    }
+    if let Incident::ClipboardFailed { operation } = incident {
+        return AppError::error(operation, "The clipboard could not be used.".to_owned());
+    }
+    let (title, verb, path, kind) = match incident {
+        Incident::OpenFailed { path, kind } => ("Open", "open", path, *kind),
+        Incident::SaveFailed { path, kind } => ("Save", "save", path, *kind),
+        Incident::UnsavedChanges { .. }
+        | Incident::ClipboardBusy
+        | Incident::ClipboardFailed { .. } => unreachable!("handled above"),
+    };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+    let writing = matches!(incident, Incident::SaveFailed { .. });
+    AppError::error(
+        title,
+        format!("Could not {verb} {name}: {}.", reason_for(kind, writing)),
+    )
+}
+
+/// The reason in the user's terms. `writing` selects the phrasing when one
+/// kind reads differently for a write (NotFound on save means the FOLDER
+/// is gone, not the file; PermissionDenied on save is nearly always a
+/// read-only file or one open elsewhere).
+fn reason_for(kind: std::io::ErrorKind, writing: bool) -> String {
+    use std::io::ErrorKind::*;
+    match (kind, writing) {
+        (NotFound, true) => "the folder does not exist".to_owned(),
+        (NotFound, false) => "the file does not exist".to_owned(),
+        (PermissionDenied, true) => "the file is read-only or in use".to_owned(),
+        (PermissionDenied, false) => "access is denied".to_owned(),
+        _ => "the system reported an error".to_owned(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The unsaved-changes triad
+//
+// A request that would discard a dirty document (New, Open, Close) does
+// not happen directly: the app decides whether to ask, remembers what was
+// interrupted (`pending`), and interprets the answer. The floor only shows
+// the question and reports which button.
+//
+//   discard_verdict(s, intent) -> Proceed | Refused | Ask(question)
+//   handle_consent(s, answer)   -> Proceed | Cancelled | Stale
+//
+// - `Refused` - a question is already pending. MessageBoxW pumps messages
+//   ([PAIN] #21): a second request can arrive while the first box is up,
+//   and two boxes answered for one document is the bug this prevents. The
+//   FIRST question wins.
+// - `Ask`     - show this question, then call `handle_consent` with the
+//   answer.
+//
+// Pure, and the app remembers the pending intent itself, so the answer is
+// matched against the app's memory rather than a floor-side variable that
+// could disagree with it.
+
+/// What was interrupted by an unsaved-changes question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pending {
+    /// A new document was requested.
+    New,
+    /// A file open was requested.
+    Open,
+    /// The window was asked to close (X, Alt+F4, File > Exit).
+    Close,
+}
+
+/// What the app decided about a request that would discard the document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// Nothing stands in the way; do it.
+    Proceed,
+    /// Not now: a question is already pending.
+    Refused,
+    /// Ask this first, then report the answer with [`handle_consent`].
+    Ask(AppError),
+}
+
+/// The user's answer to a pending question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Consent {
+    /// Yes: for an unsaved document, save it first, then go ahead.
+    /// The floor performs the save (it is platform work) and comes back
+    /// through [`handle_save_done`]; [`handle_consent`] only authorises.
+    SaveAndProceed,
+    /// No: discard the document and go ahead.
+    DiscardAndProceed,
+    /// Cancel: do nothing; the document stays as it is.
+    Cancel,
+}
+
+/// What [`handle_consent`] made of an answer: the caller goes ahead only
+/// on `Proceed` - and if the answer was [`Consent::SaveAndProceed`], the
+/// floor saves BEFORE going ahead. `Stale` means no question was pending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsentOutcome {
+    Proceed,
+    Cancelled,
+    Stale,
+}
+
+/// Decides whether a request that would discard the document may proceed.
+pub fn discard_verdict(s: &mut AppState, intent: Pending) -> Verdict {
+    if s.pending.is_some() {
+        return Verdict::Refused;
+    }
+    if !s.dirty {
+        return Verdict::Proceed;
+    }
+    let question = describe(&Incident::UnsavedChanges { name: s.doc_name() });
+    s.pending = Some(intent);
+    Verdict::Ask(question)
+}
+
+/// The user answered the unsaved-changes question. Pure: the floor only
+/// reports which button; the app remembers what was being attempted
+/// (`pending`) and says whether to go ahead.
+///
+/// "Save first" needs a file to save to. A named document has one; an
+/// UNTITLED document does not, and until there is a Save As dialog the
+/// honest answer is "cancelled" - never a silent discard, never a pretend
+/// save.
+pub fn handle_consent(s: &mut AppState, consent: Consent) -> ConsentOutcome {
+    let Some(_intent) = s.pending.take() else {
+        // No question was pending (a stale answer). Nothing to finish.
+        return ConsentOutcome::Stale;
+    };
+    match consent {
+        Consent::SaveAndProceed if s.file_name.is_none() => ConsentOutcome::Cancelled,
+        Consent::SaveAndProceed | Consent::DiscardAndProceed => ConsentOutcome::Proceed,
+        Consent::Cancel => ConsentOutcome::Cancelled,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// File I/O
+//
+// The app never touches the disk. File > Save and File > Open are
+// intentions (Effects) the floor carries out; the result comes back as
+// one of four calls:
+//
+//   handle_save_done(s, path)      the write succeeded
+//   handle_save_failed(s, incident)  it did not; `describe` words it
+//   handle_open_done(s, text, path)  a file was read
+//   handle_open_failed(s, incident)  it could not be
+//
+// POLICY, the part that matters: a failed save keeps the document dirty -
+// never pretend it was written. A failed open keeps the document exactly
+// as it was - the user's unsaved work is not destroyed by a file that
+// would not read. (Open is gated by may_discard beforehand, so by the time
+// handle_open_failed runs the user has already agreed to let it go; the
+// document is still not replaced with nothing.)
+
+/// The write succeeded: the document is clean under `path`.
+pub fn handle_save_done(s: &mut AppState, path: String) -> Effect {
+    s.file_name = Some(path);
+    s.dirty = false;
+    Effect::Changed
+}
+
+/// The write failed. The document stays dirty; the user is told.
+pub fn handle_save_failed(_s: &mut AppState, incident: &Incident) -> Effect {
+    Effect::Report(describe(incident))
+}
+
+/// A file was read: it becomes the document, named and clean, caret at
+/// the start.
+pub fn handle_open_done(s: &mut AppState, text: String, path: String) -> Effect {
+    s.document = text;
+    s.file_name = Some(path);
+    s.dirty = false;
+    s.caret = 0;
+    s.anchor = 0;
+    s.goal_x = None;
+    s.scroll_y = 0.0;
+    Effect::Changed
+}
+
+/// A file could not be read. The document is untouched; the user is told.
+pub fn handle_open_failed(_s: &mut AppState, incident: &Incident) -> Effect {
+    Effect::Report(describe(incident))
+}
+
 // Intentions for the floor to execute.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -231,8 +549,18 @@ pub enum Effect {
     Nothing,
     /// Caret moved; text unchanged.
     CaretMoved,
-    /// Dirty Exit: ask before discarding.
-    ConfirmDiscard,
+    /// Show the user an error; nothing else changes.
+    Report(AppError),
+    /// Replace the document with a new, empty one. The floor runs
+    /// `may_discard` first; on Proceed it calls [`AppState::reset`].
+    NewDocument,
+    /// Open a file. The floor runs `may_discard`, shows the dialog, reads
+    /// the file, and calls `handle_open_done`.
+    OpenDocument,
+    /// Save the document. The floor writes to `save_target` (or asks for
+    /// a name when there is none) and calls `handle_save_done` or
+    /// `handle_save_failed`.
+    SaveDocument,
     /// Put this text on the clipboard.
     CopyToClipboard(String),
     About,
@@ -241,36 +569,16 @@ pub enum Effect {
 
 pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
     match command {
-        Command::FileNew => {
-            s.document.clear();
-            s.caret = 0;
-            s.anchor = 0;
-            s.file_name = None;
-            s.dirty = false;
-            Effect::Changed
-        }
-        Command::FileOpen => {
-            // TODO(4): real file dialogs; fixed path until then.
-            s.document = std::fs::read_to_string("rusty-notes.txt").unwrap_or_default();
-            s.caret = 0;
-            s.anchor = 0;
-            s.file_name = Some("rusty-notes.txt".to_string());
-            s.dirty = false;
-            Effect::Changed
-        }
-        Command::FileSave => {
-            let _ = std::fs::write("rusty-notes.txt", &s.document);
-            s.file_name = Some("rusty-notes.txt".to_string());
-            s.dirty = false;
-            Effect::Changed
-        }
-        Command::Exit => {
-            if s.dirty {
-                Effect::ConfirmDiscard
-            } else {
-                Effect::Quit
-            }
-        }
+        // The app authorises; the floor gates each of these with
+        // `may_discard(hwnd, intent)` BEFORE acting - the app never
+        // discards a document on its own.
+        Command::FileNew => Effect::NewDocument,
+        // The floor shows the dialog, reads the file, calls handle_open_done.
+        Command::FileOpen => Effect::OpenDocument,
+        // Save is platform work: the floor writes and comes back through
+        // handle_save_done / handle_save_failed.
+        Command::FileSave => Effect::SaveDocument,
+        Command::Exit => Effect::Quit,
         Command::Cut => {
             let taken = s.selected_text().to_string();
             s.delete_selection();
@@ -564,6 +872,23 @@ pub fn sync_caret(s: &mut AppState, caret_y: f32, caret_h: f32) {
 }
 
 impl AppState {
+    pub fn reset(&mut self) {
+        self.document.clear();
+        self.caret = 0;
+        self.anchor = 0;
+        self.file_name = None;
+        self.dirty = false;
+        self.goal_x = None;
+        self.scroll_y = 0.0;
+        self.caret_at_last_paint = None;
+    }
+
+    /// The path a save writes: the document's own file, or None when it
+    /// has never been saved and the floor needs to ask (Save As).
+    pub fn save_target(&self) -> Option<String> {
+        self.file_name.clone()
+    }
+
     /// Makes the next paint reveal the caret even if its index is unchanged,
     /// as after a resize reflows the text.
     pub fn forget_caret(&mut self) {
@@ -795,12 +1120,22 @@ mod tests {
 
     #[test]
     fn save_clears_dirty_and_names_file() {
+        // The app only expresses the intention; it never touches the disk,
+        // and the document is NOT clean until the floor reports the write.
         let mut s = state();
         s.document = "hello".into();
         s.dirty = true;
-        assert_eq!(handle_command(&mut s, Command::FileSave), Effect::Changed);
+        assert_eq!(
+            handle_command(&mut s, Command::FileSave),
+            Effect::SaveDocument
+        );
+        assert!(s.dirty, "clean before the write happened");
+        assert_eq!(
+            handle_save_done(&mut s, r"C:\notes\hello.txt".into()),
+            Effect::Changed
+        );
         assert!(!s.dirty);
-        assert_eq!(s.file_name.as_deref(), Some("rusty-notes.txt"));
+        assert_eq!(s.file_name.as_deref(), Some(r"C:\notes\hello.txt"));
     }
 
     #[test]
@@ -808,10 +1143,21 @@ mod tests {
         let mut s = state();
         assert_eq!(handle_command(&mut s, Command::Exit), Effect::Quit);
         s.dirty = true;
-        assert_eq!(
-            handle_command(&mut s, Command::Exit),
-            Effect::ConfirmDiscard
-        );
+        // Exit on a dirty document is still just "quit" from the app's
+        // side; the gate is discard_verdict, tested below.
+        assert_eq!(handle_command(&mut s, Command::Exit), Effect::Quit);
+    }
+
+    /// A named document is asked about by its file name, not its path.
+    #[test]
+    fn exit_dirty_with_a_file_names_the_file() {
+        let mut s = state();
+        s.dirty = true;
+        s.file_name = Some(r"C:\notes\todo.txt".into());
+        let Verdict::Ask(e) = discard_verdict(&mut s, Pending::Close) else {
+            panic!("not a question")
+        };
+        assert_eq!(e.message, "Save changes to todo.txt?");
     }
 
     #[test]
@@ -820,7 +1166,14 @@ mod tests {
         s.document = "stuff".into();
         s.file_name = Some("rusty-notes.txt".into());
         s.dirty = true;
-        assert_eq!(handle_command(&mut s, Command::FileNew), Effect::Changed);
+        // The app authorises and does NOT touch the document; the floor
+        // calls reset() once may_discard says go.
+        assert_eq!(
+            handle_command(&mut s, Command::FileNew),
+            Effect::NewDocument
+        );
+        assert_eq!(s.document, "stuff", "the app must not discard on its own");
+        s.reset();
         assert_eq!(s.document, "");
         assert_eq!(s.file_name, None);
         assert!(!s.dirty);
@@ -1059,7 +1412,7 @@ mod tests {
     #[test]
     fn new_and_open_reset_caret() {
         let mut s = doc("abc", 2);
-        handle_command(&mut s, Command::FileNew);
+        s.reset();
         assert_eq!(s.caret, 0);
     }
 
@@ -1489,7 +1842,7 @@ mod tests {
     fn new_and_open_clear_the_selection() {
         let mut s = doc("abc", 3);
         s.anchor = 0;
-        handle_command(&mut s, Command::FileNew);
+        s.reset();
         assert_eq!((s.caret, s.anchor, s.selection()), (0, 0, None));
     }
 
@@ -2007,5 +2360,374 @@ mod tests {
         assert_eq!(char_index_at(&s, 3), 2);
         assert_eq!(char_index_at(&s, 4), 3);
         assert_eq!(char_index_at(&s, 99), 3);
+    }
+
+    // ---- typed errors: Incident -> AppError ------------------------------
+    //
+    // The app words every message the user reads; the floor only classifies
+    // the failure into an Incident and shows what `describe` returns.
+
+    /// Every message has a title (the operation), a message in the user's
+    /// terms, and a severity that picks the icon - and never an HRESULT.
+    #[test]
+    fn describe_words_an_open_failure_without_raw_errors() {
+        let e = describe(&Incident::OpenFailed {
+            path: r"C:\notes\todo.txt".into(),
+            kind: std::io::ErrorKind::NotFound,
+        });
+        assert_eq!(e.title, "Open");
+        assert_eq!(e.severity, Severity::Error);
+        assert_eq!(e.question, None);
+        assert_eq!(
+            e.message,
+            "Could not open todo.txt: the file does not exist."
+        );
+        assert!(
+            !e.message.contains("0x"),
+            "an HRESULT leaked: {}",
+            e.message
+        );
+    }
+
+    /// The file is named by its file name, not its whole path: the user
+    /// knows which folder they were in.
+    #[test]
+    fn describe_names_the_file_not_the_path() {
+        let e = describe(&Incident::SaveFailed {
+            path: r"C:\notes\todo.txt".into(),
+            kind: std::io::ErrorKind::PermissionDenied,
+        });
+        assert_eq!(e.title, "Save");
+        assert_eq!(
+            e.message,
+            "Could not save todo.txt: the file is read-only or in use."
+        );
+    }
+
+    /// NotFound on a SAVE means the folder is gone, not the file.
+    #[test]
+    fn describe_not_found_on_save_blames_the_folder() {
+        let e = describe(&Incident::SaveFailed {
+            path: "/tmp/gone/x.txt".into(),
+            kind: std::io::ErrorKind::NotFound,
+        });
+        assert_eq!(
+            e.message,
+            "Could not save x.txt: the folder does not exist."
+        );
+    }
+
+    /// The unsaved-changes question is the Notepad triad, and the document
+    /// is called by its name (or Untitled).
+    #[test]
+    fn describe_asks_about_unsaved_changes_with_three_buttons() {
+        let e = describe(&Incident::UnsavedChanges {
+            name: "todo.txt".into(),
+        });
+        assert_eq!(e.title, "Unsaved changes");
+        assert_eq!(e.message, "Save changes to todo.txt?");
+        assert_eq!(e.severity, Severity::Question);
+        assert_eq!(e.question, Some(Question::YesNoCancel));
+    }
+
+    /// A busy clipboard is the editor's own failure: another process holds
+    /// it and did not give it up. It is an error, not a silent no-op.
+    #[test]
+    fn describe_reports_a_busy_clipboard() {
+        let e = describe(&Incident::ClipboardBusy);
+        assert_eq!(e.title, "Paste");
+        assert_eq!(e.severity, Severity::Error);
+        assert!(e.message.contains("clipboard"), "{}", e.message);
+        assert!(
+            e.message.contains("another"),
+            "names the cause: {}",
+            e.message
+        );
+    }
+
+    /// A clipboard failure that is not "busy" is reported under the
+    /// operation that hit it, in the user's terms - never as a raw error,
+    /// and never misfiled as a file error.
+    #[test]
+    fn describe_reports_a_generic_clipboard_failure_under_its_operation() {
+        let e = describe(&Incident::ClipboardFailed { operation: "Copy" });
+        assert_eq!(e.title, "Copy");
+        assert_eq!(e.severity, Severity::Error);
+        assert_eq!(e.message, "The clipboard could not be used.");
+        assert!(
+            !e.message.contains("open"),
+            "misfiled as a file error: {}",
+            e.message
+        );
+    }
+
+    /// A document with no name is "Untitled" in the question.
+    #[test]
+    fn unsaved_changes_names_an_untitled_document() {
+        let e = describe(&Incident::UnsavedChanges {
+            name: "Untitled".into(),
+        });
+        assert_eq!(e.message, "Save changes to Untitled?");
+    }
+
+    // ---- the unsaved-changes triad: Pending / Verdict / Consent ----------
+    //
+    // The app remembers what was interrupted (not the floor), so the
+    // answer is matched against the app's own memory, and a second request
+    // arriving while the box is up is refused: the FIRST question wins.
+
+    fn dirty_state() -> AppState {
+        let mut s = state();
+        s.dirty = true;
+        s
+    }
+
+    /// A clean document: nothing stands in the way, no question.
+    #[test]
+    fn discard_verdict_proceeds_on_a_clean_document() {
+        let mut s = state();
+        assert_eq!(discard_verdict(&mut s, Pending::Close), Verdict::Proceed);
+        assert_eq!(s.pending, None);
+    }
+
+    /// A dirty document: ask, and remember what was interrupted.
+    #[test]
+    fn discard_verdict_asks_on_a_dirty_document_and_remembers() {
+        let mut s = dirty_state();
+        let v = discard_verdict(&mut s, Pending::New);
+        assert!(matches!(v, Verdict::Ask(e) if e.question == Some(Question::YesNoCancel)));
+        assert_eq!(s.pending, Some(Pending::New));
+    }
+
+    /// While a question is pending, a second request is refused outright -
+    /// no second box. MessageBoxW pumps ([PAIN] #21), so this is reachable
+    /// with the first box still on screen.
+    #[test]
+    fn a_second_request_while_asking_is_refused() {
+        let mut s = dirty_state();
+        discard_verdict(&mut s, Pending::Close);
+        assert_eq!(discard_verdict(&mut s, Pending::New), Verdict::Refused);
+        assert_eq!(s.pending, Some(Pending::Close), "the first question wins");
+    }
+
+    /// Cancel: do nothing; the document stays dirty and the intent is forgotten.
+    #[test]
+    fn consent_cancel_keeps_everything() {
+        let mut s = dirty_state();
+        discard_verdict(&mut s, Pending::New);
+        assert_eq!(
+            handle_consent(&mut s, Consent::Cancel),
+            ConsentOutcome::Cancelled
+        );
+        assert_eq!(s.pending, None);
+        assert!(s.dirty);
+    }
+
+    /// No = discard and go ahead.
+    #[test]
+    fn consent_discard_proceeds() {
+        let mut s = dirty_state();
+        discard_verdict(&mut s, Pending::Close);
+        assert_eq!(
+            handle_consent(&mut s, Consent::DiscardAndProceed),
+            ConsentOutcome::Proceed
+        );
+        assert_eq!(s.pending, None);
+    }
+
+    /// Yes on a NAMED document = save first, then go ahead; the floor does
+    /// the save and comes back through handle_save_done.
+    #[test]
+    fn consent_save_proceeds_on_a_named_document() {
+        let mut s = dirty_state();
+        s.file_name = Some(
+            r"C:
+otes	odo.txt"
+                .into(),
+        );
+        discard_verdict(&mut s, Pending::Close);
+        assert_eq!(
+            handle_consent(&mut s, Consent::SaveAndProceed),
+            ConsentOutcome::Proceed
+        );
+        assert_eq!(s.pending, None);
+    }
+
+    /// Yes on an UNTITLED document cannot save yet (no Save As dialog in
+    /// this wave): the request is cancelled, the user is told why, and
+    /// nothing is lost. The intent is forgotten so the next attempt asks
+    /// afresh.
+    #[test]
+    fn consent_save_on_untitled_cancels_and_explains() {
+        let mut s = dirty_state();
+        discard_verdict(&mut s, Pending::Close);
+        assert_eq!(
+            handle_consent(&mut s, Consent::SaveAndProceed),
+            ConsentOutcome::Cancelled
+        );
+        assert_eq!(s.pending, None);
+        assert!(s.dirty, "nothing may be lost");
+    }
+
+    /// An answer with no question pending is stale: nothing happens.
+    #[test]
+    fn consent_without_a_question_is_stale() {
+        let mut s = dirty_state();
+        assert_eq!(
+            handle_consent(&mut s, Consent::DiscardAndProceed),
+            ConsentOutcome::Stale
+        );
+        assert!(s.dirty, "a stale answer must not discard");
+    }
+
+    /// New on a dirty document must ASK, not silently discard (the bug the
+    /// smoke test would have caught had it typed before File > New).
+    #[test]
+    fn new_dirty_asks_and_keeps_the_document() {
+        let mut s = doc("keep me", 0);
+        s.dirty = true;
+        // The app authorises; it does NOT discard - the floor gates.
+        assert_eq!(
+            handle_command(&mut s, Command::FileNew),
+            Effect::NewDocument
+        );
+        assert_eq!(s.document, "keep me", "nothing may be discarded by the app");
+        assert_eq!(
+            s.pending, None,
+            "the floor runs discard_verdict, not the app"
+        );
+    }
+
+    /// New on a clean document just resets.
+    #[test]
+    fn new_clean_resets_without_asking() {
+        let mut s = state();
+        assert_eq!(
+            handle_command(&mut s, Command::FileNew),
+            Effect::NewDocument
+        );
+    }
+
+    /// After consent to discard, `reset` produces the pristine document:
+    /// empty, clean, unnamed, caret at 0, no pending question.
+    #[test]
+    fn reset_is_pristine() {
+        let mut s = doc("keep me", 3);
+        s.dirty = true;
+        s.file_name = Some(
+            r"C:
+otes	odo.txt"
+                .into(),
+        );
+        discard_verdict(&mut s, Pending::New);
+        handle_consent(&mut s, Consent::DiscardAndProceed);
+        s.reset();
+        assert_eq!(s.document, "");
+        assert!(!s.dirty);
+        assert_eq!(s.file_name, None);
+        assert_eq!(s.caret, 0);
+        assert_eq!(s.pending, None);
+    }
+
+    /// Exit on a dirty document no longer quits directly: it goes through
+    /// the verdict, so the app's memory is the single source of truth.
+    #[test]
+    fn exit_dirty_routes_through_the_verdict() {
+        let mut s = dirty_state();
+        assert_eq!(handle_command(&mut s, Command::Exit), Effect::Quit);
+        assert!(matches!(
+            discard_verdict(&mut s, Pending::Close),
+            Verdict::Ask(_)
+        ));
+        assert_eq!(s.pending, Some(Pending::Close));
+    }
+
+    // ---- file I/O: the floor reads/writes, the app records ---------------
+    //
+    // The app never touches the disk. The floor reads the file and hands
+    // the text to handle_open_done; it writes and reports success through
+    // handle_save_done, or classifies the failure into an Incident which
+    // describe() words.
+
+    /// A file was read: it becomes the document, named and clean, caret
+    /// at the start, selection gone, goal column forgotten.
+    #[test]
+    fn open_done_installs_the_text_clean_and_named() {
+        let mut s = doc("old", 2);
+        s.dirty = true;
+        s.anchor = 0;
+        s.goal_x = Some(40.0);
+        let effect = handle_open_done(&mut s, "new text".into(), r"C:\notes\a.txt".into());
+        assert_eq!(effect, Effect::Changed);
+        assert_eq!(s.document, "new text");
+        assert_eq!(s.file_name.as_deref(), Some(r"C:\notes\a.txt"));
+        assert!(!s.dirty);
+        assert_eq!((s.caret, s.anchor), (0, 0));
+        assert_eq!(s.goal_x, None);
+    }
+
+    /// A failed open leaves the document EXACTLY as it was - the user's
+    /// unsaved work is not destroyed by a file that would not read.
+    #[test]
+    fn open_failed_keeps_the_document() {
+        let mut s = doc("keep me", 3);
+        s.dirty = true;
+        let effect = handle_open_failed(
+            &mut s,
+            &Incident::OpenFailed {
+                path: r"C:\notes\missing.txt".into(),
+                kind: std::io::ErrorKind::NotFound,
+            },
+        );
+        assert_eq!(s.document, "keep me");
+        assert!(s.dirty);
+        assert!(matches!(effect, Effect::Report(_)), "got {effect:?}");
+    }
+
+    /// A save succeeded: the document is clean under that name.
+    #[test]
+    fn save_done_clears_the_dirty_flag_and_names_the_file() {
+        let mut s = doc("typed", 5);
+        s.dirty = true;
+        assert_eq!(
+            handle_save_done(&mut s, r"C:\notes\b.txt".into()),
+            Effect::Changed
+        );
+        assert!(!s.dirty);
+        assert_eq!(s.file_name.as_deref(), Some(r"C:\notes\b.txt"));
+    }
+
+    /// A failed save keeps the document dirty: do not pretend it was
+    /// written. The next Exit still asks.
+    #[test]
+    fn save_failed_keeps_the_document_dirty() {
+        let mut s = doc("typed", 5);
+        s.dirty = true;
+        let effect = handle_save_failed(
+            &mut s,
+            &Incident::SaveFailed {
+                path: r"C:\notes\ro.txt".into(),
+                kind: std::io::ErrorKind::PermissionDenied,
+            },
+        );
+        assert!(s.dirty, "a failed save must not look like it worked");
+        let Effect::Report(e) = effect else {
+            panic!("not a report")
+        };
+        assert_eq!(e.title, "Save");
+        assert!(matches!(
+            discard_verdict(&mut s, Pending::Close),
+            Verdict::Ask(_)
+        ));
+    }
+
+    /// The path a save uses: the document's own file, or None when it has
+    /// never been saved (the floor then needs a Save As dialog).
+    #[test]
+    fn save_target_is_the_file_or_none_for_untitled() {
+        let mut s = state();
+        assert_eq!(s.save_target(), None);
+        s.file_name = Some(r"C:\notes\c.txt".into());
+        assert_eq!(s.save_target(), Some(r"C:\notes\c.txt".to_owned()));
     }
 }
