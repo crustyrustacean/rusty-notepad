@@ -379,7 +379,11 @@ fn wndproc_inner(
                 b.renderer.resize(hwnd, w, h)?;
                 // Client size in DIPs, so the app can reason about the view.
                 let (dpi_x, dpi_y) = b.renderer.dpi(hwnd);
-                b.state.view_height = h as f32 * 96.0 / dpi_y;
+                // The margins are NOT subtracted from the view: the app
+                // accounts for its own padding (clamp_scroll, reveal_caret).
+                // The status strip is: the text can never use it. The
+                // next paint refines this from the layout itself.
+                b.state.view_height = h as f32 * 96.0 / dpi_y - d2d::STATUS_HEIGHT;
                 b.state.view_width = w as f32 * 96.0 / dpi_x;
                 app::clamp_scroll(&mut b.state);
                 Ok(())
@@ -425,7 +429,15 @@ fn wndproc_inner(
             b.with_bundle(|b| -> Result<()> {
                 b.state.padding = d2d::MARGIN;
                 let wide = b.state.document_utf16();
-                b.renderer.layout(hwnd, &wide)?;
+                let status = app::status_text(&b.state);
+                b.renderer.layout(hwnd, &wide, &status)?;
+                // The view, from the layout: client less margins and strip.
+                // (WM_PAINT can precede WM_SIZE, so this is where the
+                // app first learns the view - and it is always current.)
+                let (_, view_h) = b.renderer.layout_size();
+                b.state.view_height = view_h + 2.0 * b.state.padding;
+                let (dpi_x, _) = b.renderer.dpi(hwnd);
+                b.state.dpi = Some(dpi_x);
                 // The layout reflects the current text: clamp to it, and
                 // bring the caret into view if it has left, before drawing.
                 b.state.content_height = b.renderer.content_height();

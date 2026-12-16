@@ -17,8 +17,9 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS, DWRITE_TEXT_METRICS, DWriteCreateFactory,
-    IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS, DWRITE_TEXT_METRICS,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -37,12 +38,17 @@ pub const FONT_SIZE: f32 = 16.0;
 /// Left/top inset of the text layout within the client area, in DIPs.
 pub const MARGIN: f32 = 8.0;
 const CARET_WIDTH: f32 = 2.0;
+/// The status strip at the bottom of the window, in DIPs. The text area
+/// ends above it; `layout` subtracts it, and `WM_SIZE` must too.
+pub const STATUS_HEIGHT: f32 = 22.0;
+const STATUS_FONT_SIZE: f32 = 11.5;
 /// The palette as the renderer sees it: three float colours, converted
 /// once per frame from the app's `Theme` at this boundary.
 struct Colors {
     paper: D2D1_COLOR_F,
     ink: D2D1_COLOR_F,
     selection: D2D1_COLOR_F,
+    status: D2D1_COLOR_F,
 }
 
 impl From<crate::app::Theme> for Colors {
@@ -55,6 +61,7 @@ impl From<crate::app::Theme> for Colors {
             paper: f(t.paper),
             ink: f(t.ink),
             selection: f(t.selection),
+            status: f(t.status),
         }
     }
 }
@@ -63,10 +70,14 @@ pub struct D2dRenderer {
     factory: ID2D1Factory,
     dwrite: IDWriteFactory,
     text_format: IDWriteTextFormat,
+    /// The status strip's format: smaller, no wrapping.
+    status_format: IDWriteTextFormat,
     target: Option<Target>,
     /// Layout from the last paint; hit-tests and caret placement use it.
     layout: Option<IDWriteTextLayout>,
     layout_size: (f32, f32),
+    /// The status panes from the last paint, one layout each, in draw order.
+    status_layouts: Vec<IDWriteTextLayout>,
 }
 
 // Brushes are created from the target and die with it.
@@ -99,14 +110,30 @@ impl D2dRenderer {
                 &windows::core::HSTRING::from(""),
             )?
         };
+        // SAFETY: as above.
+        let status_format = unsafe {
+            dwrite.CreateTextFormat(
+                &windows::core::HSTRING::from(FONT_FAMILY),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                STATUS_FONT_SIZE,
+                &windows::core::HSTRING::from(""),
+            )?
+        };
+        // A status pane never wraps. SAFETY: COM method on a live format.
+        unsafe { status_format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)? }
 
         Ok(Self {
             factory,
             dwrite,
             text_format,
+            status_format,
             target: None,
             layout: None,
             layout_size: (0.0, 0.0),
+            status_layouts: Vec::new(),
         })
     }
 
@@ -178,7 +205,7 @@ impl D2dRenderer {
     /// Lays the text out for the current client size. Nothing is drawn; the
     /// app clamps and reveals against the fresh measurements in between, and
     /// `draw` then paints at whatever scroll offset it settled on.
-    pub fn layout(&mut self, hwnd: HWND, wide: &[u16]) -> Result<()> {
+    pub fn layout(&mut self, hwnd: HWND, wide: &[u16], status: &[String]) -> Result<()> {
         let (dpi_x, dpi_y) = self.dpi(hwnd);
         let (cw, ch) = client_px(hwnd)?;
 
@@ -191,7 +218,7 @@ impl D2dRenderer {
         let width_dip = cw as f32 * 96.0 / dpi_x;
         let height_dip = ch as f32 * 96.0 / dpi_y;
         let text_w = (width_dip - 2.0 * MARGIN).max(0.0);
-        let text_h = (height_dip - 2.0 * MARGIN).max(0.0);
+        let text_h = (height_dip - 2.0 * MARGIN - STATUS_HEIGHT).max(0.0);
         // SAFETY: COM method on a live factory; `wide` is a valid slice of
         // UTF-16 (its length is what DWrite reads, no NUL needed) and
         // `text_format` was created in `new`.
@@ -200,6 +227,25 @@ impl D2dRenderer {
                 .CreateTextLayout(wide, &self.text_format, text_w, text_h)?
         });
         self.layout_size = (text_w, text_h);
+
+        // The status panes: one layout each, in the strip's height, laid
+        // out for the full width (they are short by construction and never
+        // wrap; the draw clips what would run past the edge).
+        self.status_layouts = status
+            .iter()
+            .map(|pane| {
+                let wide: Vec<u16> = pane.encode_utf16().collect();
+                // SAFETY: as above; `wide` is a valid UTF-16 slice.
+                unsafe {
+                    self.dwrite.CreateTextLayout(
+                        &wide,
+                        &self.status_format,
+                        width_dip.max(0.0),
+                        STATUS_HEIGHT,
+                    )
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
         Ok(())
     }
 
@@ -221,6 +267,8 @@ impl D2dRenderer {
         scroll_y: f32,
     ) -> Result<()> {
         let (cw, ch) = client_px(hwnd)?;
+        let (dpi_x, dpi_y) = self.dpi(hwnd);
+        let (frame_w, frame_h) = (cw as f32 * 96.0 / dpi_x, ch as f32 * 96.0 / dpi_y);
         let layout = self
             .layout
             .as_ref()
@@ -237,6 +285,7 @@ impl D2dRenderer {
         };
         let caret_rect = caret.and_then(|pos| self.caret_rect(pos, scroll_y));
         let colors = Colors::from(theme);
+        let pane_sizes = pane_sizes(&self.status_layouts)?;
 
         // From here to EndDraw nothing returns early. ([PAIN] #12.)
         // SAFETY: COM methods on a live target; every argument is owned or
@@ -268,6 +317,14 @@ impl D2dRenderer {
                 target.rt.FillRectangle(rect, &target.ink);
             }
 
+            draw_status(
+                target,
+                &colors,
+                &self.status_layouts,
+                &pane_sizes,
+                (frame_w, frame_h),
+            );
+
             // Unlike GDI BeginPaint/EndPaint, D2D's BeginDraw/EndDraw do NOT
             // validate the update region; without this, WM_PAINT floods forever.
             let _ = ValidateRect(Some(hwnd), None);
@@ -297,6 +354,9 @@ impl D2dRenderer {
         selection: Option<(u32, u32)>,
         scroll_y: f32,
     ) -> Result<()> {
+        let (cw, ch) = client_px(hwnd)?;
+        let (dpi_x, dpi_y) = self.dpi(hwnd);
+        let (frame_w, frame_h) = (cw as f32 * 96.0 / dpi_x, ch as f32 * 96.0 / dpi_y);
         let layout = self
             .layout
             .as_ref()
@@ -310,6 +370,7 @@ impl D2dRenderer {
             None => Vec::new(),
         };
         let caret_rect = caret.and_then(|pos| self.caret_rect(pos, scroll_y));
+        let pane_sizes = pane_sizes(&self.status_layouts)?;
         // SAFETY: as in `draw`.
         unsafe {
             target.rt.BeginDraw();
@@ -332,6 +393,13 @@ impl D2dRenderer {
             if let Some(rect) = &caret_rect {
                 target.rt.FillRectangle(rect, &target.ink);
             }
+            draw_status(
+                target,
+                &colors,
+                &self.status_layouts,
+                &pane_sizes,
+                (frame_w, frame_h),
+            );
             let _ = ValidateRect(Some(hwnd), None);
         }
         // SAFETY: as in `draw`.
@@ -439,6 +507,14 @@ impl D2dRenderer {
             .map_or(0.0, |m| m.height / m.lineCount.max(1) as f32)
     }
 
+    /// The text area's size in DIPs from the last `layout`: the client
+    /// less the margins and the status strip. This is the view the app's
+    /// scroll arithmetic reasons about; it is read back rather than
+    /// recomputed from the client size, so the two cannot drift.
+    pub fn layout_size(&self) -> (f32, f32) {
+        self.layout_size
+    }
+
     /// Height of the laid-out text in DIPs (0 when there is no layout).
     pub fn content_height(&self) -> f32 {
         self.text_metrics().map_or(0.0, |m| m.height)
@@ -509,6 +585,78 @@ impl D2dRenderer {
 }
 
 /// Client-area size in physical pixels.
+/// Each status pane's laid-out size, in DIPs. Fallible (GetMetrics), so it
+/// runs before `BeginDraw` - never from inside the draw section.
+/// ([PAIN] #35 in the boilerplate: it used to `?` from in there.)
+fn pane_sizes(panes: &[IDWriteTextLayout]) -> Result<Vec<(f32, f32)>> {
+    panes
+        .iter()
+        .map(|pane| {
+            let mut m = DWRITE_TEXT_METRICS::default();
+            // SAFETY: out-pointer to an initialized local; `pane` is live.
+            unsafe { pane.GetMetrics(&mut m) }?;
+            Ok((m.widthIncludingTrailingWhitespace, m.height))
+        })
+        .collect()
+}
+
+/// The status strip: its background, a one-DIP rule on top, and the panes
+/// left to right with a margin's gap. A pane that would run past the edge
+/// is simply not drawn - a status bar never wraps. The background borrows
+/// the highlight brush (recoloured here, restored after) so no third
+/// brush is needed; the ink brush draws the rule, faded by the strip's
+/// contrast with it.
+///
+/// Caller holds the draw section open: nothing here can fail.
+fn draw_status(
+    target: &Target,
+    colors: &Colors,
+    panes: &[IDWriteTextLayout],
+    sizes: &[(f32, f32)],
+    frame: (f32, f32),
+) {
+    let (frame_w, frame_h) = frame;
+    let (rt, fill, ink) = (&target.rt, &target.highlight, &target.ink);
+    let top = frame_h - STATUS_HEIGHT;
+    // SAFETY: COM methods on live brushes and the target; the colours are
+    // values. The selection colour is restored from `colors.selection`
+    // rather than read back (GetColor) - it is already known this frame.
+    unsafe {
+        fill.SetColor(&colors.status);
+        // Bounded by the frame, not f32::MAX: an edge that large is
+        // outside D2D's rasterizer range and the whole rectangle is
+        // silently dropped (the panes drew; the fill behind them did not).
+        rt.FillRectangle(
+            &D2D_RECT_F {
+                left: 0.0,
+                top,
+                right: frame_w,
+                bottom: frame_h,
+            },
+            fill,
+        );
+        fill.SetColor(&colors.selection);
+        // Panes left to right, a margin's gap between them. A pane that
+        // would run past the edge is not drawn: a status bar never wraps.
+        let mut x = MARGIN;
+        for (pane, (w, h)) in panes.iter().zip(sizes) {
+            if x + w > frame_w - MARGIN {
+                break;
+            }
+            rt.DrawTextLayout(
+                Vector2 {
+                    x,
+                    y: top + ((STATUS_HEIGHT - h) / 2.0).max(0.0),
+                },
+                pane,
+                ink,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+            );
+            x += w + MARGIN;
+        }
+    }
+}
+
 fn client_px(hwnd: HWND) -> Result<(i32, i32)> {
     let mut rc = RECT::default();
     // SAFETY: a plain query on a valid window; `rc` is a writable RECT.

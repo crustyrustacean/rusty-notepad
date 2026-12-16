@@ -22,6 +22,9 @@ pub struct AppState {
     pub view_width: f32,     // client width in DIPs
     pub content_height: f32, // laid-out text height, measured by the floor
     pub padding: f32,        // blank band above the text and below the last line
+    /// Dots per inch, measured by the floor; `None` until it has. Only the
+    /// status bar's scale pane reads it.
+    pub dpi: Option<f32>,
     /// Caret index seen at the last paint. The caret is revealed only when
     /// this differs, so scrolling the view never pulls it back.
     caret_at_last_paint: Option<usize>,
@@ -583,6 +586,9 @@ pub struct Theme {
     pub ink: Rgba,
     /// The band behind a selection. The text stays `ink` on top of it.
     pub selection: Rgba,
+    /// The status strip at the bottom: chrome, a shade off the paper so
+    /// the text area reads as the page.
+    pub status: Rgba,
 }
 
 /// The default is the light palette - an explicit decision, not a
@@ -599,6 +605,7 @@ pub const LIGHT: Theme = Theme {
     paper: Rgba(255, 255, 255, 255),
     ink: Rgba(0, 0, 0, 255),
     selection: Rgba(153, 194, 237, 255),
+    status: Rgba(240, 240, 240, 255),
 };
 
 /// The dark palette, for the user's `AppsUseLightTheme = 0`.
@@ -606,6 +613,7 @@ pub const DARK: Theme = Theme {
     paper: Rgba(32, 32, 32, 255),
     ink: Rgba(240, 240, 240, 255),
     selection: Rgba(38, 79, 120, 255),
+    status: Rgba(24, 24, 24, 255),
 };
 
 /// The High Contrast palette of LAST RESORT: what to use when High
@@ -615,6 +623,7 @@ pub const HIGH_CONTRAST: Theme = Theme {
     paper: Rgba(0, 0, 0, 255),
     ink: Rgba(255, 255, 255, 255),
     selection: Rgba(0, 0, 255, 255),
+    status: Rgba(0, 0, 0, 255),
 };
 
 /// What the floor learned from the user's settings. Plain data: `app`
@@ -1065,6 +1074,54 @@ pub fn reveal(s: &mut AppState, caret_y: f32, caret_h: f32) {
         s.scroll_y += bottom - (s.view_height - s.padding);
     }
     clamp_scroll(s);
+}
+
+/// The caret's line and column, both 1-based. The column counts CHARACTERS
+/// (not bytes, not UTF-16 units - what a user counts) from the line's
+/// start, tabs included as one; a CRLF pair is one line break. A pure
+/// function over `document[..caret]`.
+pub fn line_col(s: &AppState) -> (usize, usize) {
+    // `caret` is a CHAR index; slicing takes bytes. The boundary always
+    // exists (the app never parks a caret inside a character).
+    let before = match s.document.char_indices().nth(s.caret) {
+        Some((byte, _)) => &s.document[..byte],
+        None => &s.document[..],
+    };
+    let line = before.matches('\n').count() + 1;
+    let col = before
+        .rsplit(['\n', '\r'])
+        .next()
+        .map_or(0, |l| l.chars().count())
+        + 1;
+    (line, col)
+}
+
+/// The status panes, left to right. The dirty mark lives in the title
+/// (`title`), so it is not repeated here.
+pub fn status_text(s: &AppState) -> Vec<String> {
+    let (line, col) = line_col(s);
+    let mut panes = vec![format!("Ln {line}, Col {col}"), size_text(s)];
+    if let Some(scale) = scale_text(s) {
+        panes.push(scale);
+    }
+    panes
+}
+
+/// "N lines, M chars" - the document's size, in characters.
+fn size_text(s: &AppState) -> String {
+    let lines = s.document.matches('\n').count()
+        + usize::from(!s.document.is_empty() && !s.document.ends_with('\n'));
+    let chars = s.document.chars().count();
+    let line_s = if lines == 1 { "line" } else { "lines" };
+    format!("{lines} {line_s}, {chars} chars")
+}
+
+/// The scale pane: "125%" at 120 dpi, and so on; `None` at 100% or when
+/// the DPI is not known. Rounded to a whole percent, as Windows rounds.
+fn scale_text(s: &AppState) -> Option<String> {
+    let dpi = s.dpi?;
+    let percent = (dpi / 96.0 * 100.0).round() as u32;
+    (percent != 100).then(|| format!("{percent}%"))
 }
 
 /// Keeps the scroll offset within the document: not above its first line
@@ -2912,6 +2969,83 @@ otes	odo.txt"
         assert!((g - 128.0 / 255.0).abs() < 1e-6);
         assert_eq!(b, 0.0);
         assert_eq!(a, 1.0);
+    }
+
+    // ---- status bar ---------------------------------------------------------
+
+    /// Ln / Col of the caret: 1-based line, 1-based column in CHARACTERS
+    /// (not bytes, not UTF-16 units - what a user counts), with tabs
+    /// counting as one. A pure function over document[..caret].
+    #[test]
+    fn line_col_counts_lines_and_characters_before_the_caret() {
+        let mut s = state();
+        s.document = "ab\ncd\n".into();
+        assert_eq!(line_col(&s), (1, 1));
+        s.caret = 1;
+        assert_eq!(line_col(&s), (1, 2));
+        s.caret = 2;
+        assert_eq!(line_col(&s), (1, 3));
+        // Just past the newline is the start of the second line: the
+        // break belongs to the line it ends, the position after it to the
+        // next. (Notepad agrees: a caret never sits "on" a line break.)
+        s.caret = 3;
+        assert_eq!(line_col(&s), (2, 1));
+        // After the "c".
+        s.caret = 4;
+        assert_eq!(line_col(&s), (2, 2));
+        // Past a CRLF pair: one line, counted as one break.
+        s.document = "ab\r\ncd".into();
+        s.caret = 5;
+        assert_eq!(line_col(&s), (2, 2));
+        // A character outside the BMP is ONE column (a=1, emoji=2, b=3,
+        // so the caret at the end is Col 4 - not 5 as UTF-16 would count).
+        s.document = "a\u{1F600}b".into();
+        s.caret = 3;
+        assert_eq!(line_col(&s), (1, 4));
+        // A line with no break at the end still counts.
+        s.document = "ab\ncd".into();
+        s.caret = 5;
+        assert_eq!(line_col(&s), (2, 3));
+    }
+
+    /// The panes, left to right: caret position, document size, and the
+    /// scale when it is not 100%. Pure over the state; the floor draws.
+    #[test]
+    fn status_text_has_the_caret_the_size_and_the_scale() {
+        let mut s = state();
+        s.document = "ab\ncd".into();
+        s.caret = 3;
+        assert_eq!(status_text(&s), vec!["Ln 2, Col 1", "2 lines, 5 chars"]);
+        s.dpi = Some(144.0); // 150%
+        assert_eq!(
+            status_text(&s),
+            vec!["Ln 2, Col 1", "2 lines, 5 chars", "150%"]
+        );
+        s.document = "only".into();
+        s.caret = 4;
+        s.dpi = Some(96.0);
+        assert_eq!(status_text(&s), vec!["Ln 1, Col 5", "1 line, 4 chars"]);
+    }
+
+    /// The scale pane is an integer percentage, rounded the way Windows
+    /// rounds: 120 dpi is 125%, 144 is 150%, 168 is 175%. Unknown DPI
+    /// (before the first measurement) shows no pane at all, never "0%".
+    #[test]
+    fn scale_pane_rounds_to_whole_percent() {
+        let mut s = state();
+        for (dpi, text) in [
+            (96.0, None),
+            (120.0, Some("125%")),
+            (144.0, Some("150%")),
+            (168.0, Some("175%")),
+            (192.0, Some("200%")),
+        ] {
+            // `text` is `Option<&str>`; compare against an owned Option<String>.
+            s.dpi = Some(dpi);
+            assert_eq!(scale_text(&s).as_deref(), text, "{dpi} dpi");
+        }
+        s.dpi = None;
+        assert_eq!(scale_text(&s), None, "unknown DPI is silent");
     }
 
     /// Fix-list A: an EDIT forgets the goal column. Up captures the x of

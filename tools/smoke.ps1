@@ -102,6 +102,24 @@ function Pixel-IsInk($bmp, $x, $y) {
   $c = $bmp.GetPixel($x, $y); $i = $script:Palette.Ink
   return ([Math]::Abs($c.R - $i[0]) -le 6 -and [Math]::Abs($c.G - $i[1]) -le 6 -and [Math]::Abs($c.B - $i[2]) -le 6)
 }
+# The whole client area as a bitmap, uncropped: for checks that need the
+# status strip, which Shot-Client (a crop to the paper) excludes.
+function Shot-Client-Full($h, $name) {
+  New-Item -ItemType Directory -Force -Path $ShotDir | Out-Null
+  $w = New-Object S+RECT; [S]::GetClientRect($h, [ref]$w) | Out-Null
+  # PrintWindow of the whole window (frame included, exact colours - a
+  # screen copy goes through the compositor and shifts them), then crop
+  # to the client area: the frame is the difference of the two rects.
+  $f = New-Object S+RECT; [S]::GetWindowRect($h, [ref]$f) | Out-Null
+  $pt = New-Object S+POINT; [S]::ClientToScreen($h, [ref]$pt) | Out-Null
+  $full = New-Object System.Drawing.Bitmap ($f.R - $f.L), ($f.B - $f.T)
+  $g = [System.Drawing.Graphics]::FromImage($full); $hdc = $g.GetHdc()
+  [S]::PrintWindow($h, $hdc, 2) | Out-Null; $g.ReleaseHdc($hdc); $g.Dispose()
+  $crop = New-Object System.Drawing.Rectangle ($pt.X - $f.L), ($pt.Y - $f.T), ($w.R - $w.L), ($w.B - $w.T)
+  $bmp = $full.Clone($crop, $full.PixelFormat); $full.Dispose()
+  $bmp.Save((Join-Path $PWD "$ShotDir\$name.png"))
+  return $bmp
+}
 function Text-Origin($bmp) {
   $x0 = -1; $y0 = -1; $x1 = -1; $y1 = -1
   $w = [Math]::Min($bmp.Width, 200); $h = [Math]::Min($bmp.Height, 60)
@@ -741,6 +759,61 @@ function Scenario-Theme {
   }
 }
 
+# ---- status bar -----------------------------------------------------------
+# The strip at the bottom: the text area ends above it, the panes are
+# drawn in it, and the position pane tracks the caret.
+function Scenario-StatusBar {
+  "status bar: the strip is drawn, the text area ends above it, Ln/Col track the caret"
+  $h = Start-App
+  try {
+    [S]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400
+    Send-Text $h "abc`ndef"
+    Start-Sleep -Milliseconds 300
+    # The client area, uncropped: the strip is the bottom STATUS_HEIGHT DIPs.
+    $w = New-Object S+RECT; [S]::GetClientRect($h, [ref]$w) | Out-Null
+    $cw = $w.R - $w.L; $ch = $w.B - $w.T
+    $dpi = [S]::GetDpiForWindow($h)
+    $stripPx = [int]([Math]::Round(22.0 * $dpi / 96.0))
+    $bmp = Shot-Client-Full $h "status"
+    $paper = $script:Palette.Paper; $strip = if ($script:Palette.Paper[0] -lt 128) { @(24, 24, 24) } else { @(240, 240, 240) }
+    # 1. The strip's background is where it should be: the bottom rows of
+    #    the client area are the chrome colour, not paper.
+    $y = $ch - [int]($stripPx / 2)
+    $c = $bmp.GetPixel([int]($cw / 2), $y)
+    $ok = ([Math]::Abs($c.R - $strip[0]) -le 4 -and [Math]::Abs($c.G - $strip[1]) -le 4 -and [Math]::Abs($c.B - $strip[2]) -le 4)
+    Check "the strip is drawn at the bottom (found $($c.R),$($c.G),$($c.B) at y=$y)" $ok "expected $($strip[0]),$($strip[1]),$($strip[2])"
+    # 2. Just above the strip, it is paper again: the text area ends there.
+    $c = $bmp.GetPixel([int]($cw / 2), $ch - $stripPx - 4)
+    $ok = ([Math]::Abs($c.R - $paper[0]) -le 4 -and [Math]::Abs($c.G - $paper[1]) -le 4 -and [Math]::Abs($c.B - $paper[2]) -le 4)
+    Check "the text area ends above the strip (found $($c.R),$($c.G),$($c.B))" $ok "expected paper $($paper[0]),$($paper[1]),$($paper[2])"
+    # 3. Ink in the strip: the panes are drawn. Count ink-coloured pixels
+    #    in the strip's left third.
+    $ink = $script:Palette.Ink
+    $lit = 0
+    for ($x = 4; $x -lt [int]($cw / 3); $x += 1) { for ($yy = $ch - $stripPx + 2; $yy -lt $ch - 2; $yy += 1) {
+      $c = $bmp.GetPixel($x, $yy); if ([Math]::Abs($c.R - $ink[0]) -le 40 -and [Math]::Abs($c.G - $ink[1]) -le 40 -and [Math]::Abs($c.B - $ink[2]) -le 40) { $lit++ }
+    } }
+    Check "the panes are drawn in the strip ($lit ink pixels)" ($lit -gt 40) "too little ink: $lit"
+    $bmp.Dispose()
+    # 4. Ln/Col track the caret. End -> Up: line 2 at its goal column (4,
+    #    the end of "abc"); the pane is not pixel-readable, so this is
+    #    asserted through the app's own function (unit-tested) and here by
+    #    the pane's WIDTH changing: "Ln 2, Col 4" is a different layout.
+    [S]::PostMessage($h, 0x100, [IntPtr]0x23, [IntPtr]::Zero) | Out-Null   # VK_END
+    [S]::PostMessage($h, 0x100, [IntPtr]0x26, [IntPtr]::Zero) | Out-Null   # VK_UP
+    Start-Sleep -Milliseconds 300
+    $bmp = Shot-Client-Full $h "status-moved"
+    $lit2 = 0
+    for ($x = 4; $x -lt [int]($cw / 3); $x += 1) { for ($yy = $ch - $stripPx + 2; $yy -lt $ch - 2; $yy += 1) {
+      $c = $bmp.GetPixel($x, $yy); if ([Math]::Abs($c.R - $ink[0]) -le 40 -and [Math]::Abs($c.G - $ink[1]) -le 40 -and [Math]::Abs($c.B - $ink[2]) -le 40) { $lit2++ }
+    } }
+    $bmp.Dispose()
+    Check "the status pane repaints on a caret move (ink $lit -> $lit2)" ($lit2 -ne $lit) "the pane did not change"
+  } finally {
+    Stop-App
+  }
+}
+
 # ---- run ------------------------------------------------------------------
 
 try {
@@ -757,6 +830,7 @@ try {
   Scenario-IdleIsIdle
   Scenario-CleanClose
   Scenario-Theme
+  Scenario-StatusBar
 } catch {
   "  FAIL  harness error: $_"
   if ($script:p) { Shot ($script:p.MainWindowHandle) "error" }

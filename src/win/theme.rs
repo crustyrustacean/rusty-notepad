@@ -67,7 +67,7 @@ pub fn read() -> ThemeChoice {
 fn system_palette() -> crate::app::Theme {
     use crate::app::{Rgba, Theme};
     use windows::Win32::Graphics::Gdi::{
-        COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor,
+        COLOR_BTNFACE, COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor,
     };
     let rgba = |index| {
         // SAFETY: plain Win32 call; cannot fail (returns a color for any index).
@@ -83,6 +83,8 @@ fn system_palette() -> crate::app::Theme {
         paper: rgba(COLOR_WINDOW),
         ink: rgba(COLOR_WINDOWTEXT),
         selection: rgba(COLOR_HIGHLIGHT),
+        // The strip is chrome: the "button face" role in High Contrast.
+        status: rgba(COLOR_BTNFACE),
     }
 }
 
