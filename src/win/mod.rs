@@ -5,6 +5,7 @@
 mod airlock;
 mod clipboard;
 mod d2d;
+mod dialog;
 mod file;
 mod menu;
 mod message;

@@ -33,6 +33,9 @@ Add-Type @"
 using System; using System.Runtime.InteropServices; using System.Text;
 public class S {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hw, out uint pid);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hw, EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr hw);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] public static extern IntPtr SendMessageS(IntPtr hw, uint m, IntPtr w, string l);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hw, StringBuilder sb, int n);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
@@ -106,6 +109,10 @@ function Title($h) {
   [S]::GetWindowText($h, $sb, 256) | Out-Null
   return $sb.ToString()
 }
+function Wait-File($path) {
+  for ($i = 0; $i -lt 40; $i++) { if (Test-Path $path) { return $true }; Start-Sleep -Milliseconds 100 }
+  return $false
+}
 function Wait-Title($h, $expected) {
   for ($i = 0; $i -lt 60; $i++) { if ((Title $h) -eq $expected) { return $true }; Start-Sleep -Milliseconds 100 }
   return $false
@@ -134,6 +141,65 @@ function Find-OwnDialog {
 function Wait-OwnDialog {
   for ($i = 0; $i -lt 60; $i++) { $d = Find-OwnDialog; if ($d -ne [IntPtr]::Zero) { return $d }; Start-Sleep -Milliseconds 100 }
   return [IntPtr]::Zero
+}
+# The common file dialogs (Open / Save As) are #32770s owned by us, like
+# message boxes. The file-name box is the Edit with control id 1001
+# (cmb13's edit); OK is IDOK (1), Cancel is IDCANCEL (2).
+function Wait-FileBox($title) {
+  # Enumerate OUR #32770s and match the title; Find-OwnDialog returns only
+  # the first one, and the common dialog hosts more than one.
+  for ($i = 0; $i -lt 100; $i++) {
+    $script:fbDialog = [IntPtr]::Zero
+    $cb = [S+EnumProc]{ param($hw, $l)
+      $procId = [uint32]0; [void][S]::GetWindowThreadProcessId($hw, [ref]$procId)
+      $sb = New-Object System.Text.StringBuilder 64; [void][S]::GetClassName($hw, $sb, 64)
+      if ($script:p -and $procId -eq $script:p.Id -and $sb.ToString() -eq "#32770") {
+        $t = New-Object System.Text.StringBuilder 128; [void][S]::GetWindowText($hw, $t, 128)
+        if ($t.ToString() -eq $title) { $script:fbDialog = $hw; return $false }
+      }
+      return $true }
+    [void][S]::EnumWindows($cb, [IntPtr]::Zero)
+    if ($script:fbDialog -ne [IntPtr]::Zero) { return $script:fbDialog }
+    Start-Sleep -Milliseconds 100
+  }
+  return [IntPtr]::Zero
+}
+# The file-name control. In the Explorer-style dialog it is the
+# ComboBoxEx32 with control id 1148 ("cmb13"), which owns an Edit; in the
+# old style it is the Edit with id 1001. Prefer 1148: in the Open dialog,
+# 1001 is the ADDRESS BAR's toolbar.
+function FileBox-Edit($d) {
+  foreach ($id in 1148, 1001) {
+    $script:fbEdit = [IntPtr]::Zero
+    $cb = [S+EnumProc]{ param($hw, $l) if ([S]::GetDlgCtrlID($hw) -eq $id) { $script:fbEdit = $hw; return $false }; return $true }
+    [void][S]::EnumChildWindows($d, $cb, [IntPtr]::Zero)
+    if ($script:fbEdit -ne [IntPtr]::Zero) { return $script:fbEdit }
+  }
+  return [IntPtr]::Zero
+}
+# Answers a file dialog with a full path and OK. The dialog pre-fills its
+# file box during start-up, which can wipe a path set too early, so: let
+# it settle, then set + OK until the dialog actually goes away.
+function FileBox-Choose($title, $path) {
+  $d = Wait-FileBox $title
+  if ($d -eq [IntPtr]::Zero) { return $false }
+  Start-Sleep -Milliseconds 500
+  foreach ($try in 1..3) {
+    $e = FileBox-Edit $d
+    if ($e -eq [IntPtr]::Zero) { break }
+    [void][S]::SendMessageS($e, 0x000C, [IntPtr]::Zero, $path)   # WM_SETTEXT
+    Start-Sleep -Milliseconds 300
+    Answer $d 1
+    for ($i = 0; $i -lt 20; $i++) { if (-not [S]::IsWindow($d)) { return $true }; Start-Sleep -Milliseconds 100 }
+  }
+  Answer $d 2   # give up: cancel rather than leave it hanging
+  return $false
+}
+function FileBox-Cancel($title) {
+  $d = Wait-FileBox $title
+  if ($d -eq [IntPtr]::Zero) { return $false }
+  Answer $d 2
+  return $true
 }
 function Wait-Gone($d) {
   for ($i = 0; $i -lt 60; $i++) { if (-not [S]::IsWindow($d)) { return $true }; Start-Sleep -Milliseconds 100 }
@@ -403,27 +469,61 @@ function Scenario-PasteClean {
 }
 
 function Scenario-SaveAndOpen {
-  "Save / Open: the file on disk is the document, and Open reads it back"
+  "Save / Save As / Open: real dialogs, real paths, the file is the document"
   $h = Start-App
-  # The app saves to a fixed path relative to ITS working directory.
-  $path = Join-Path $PWD "rusty-notes.txt"
+  $dir = Join-Path $env:TEMP "rusty-smoke"
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $path = Join-Path $dir "notes.txt"
   Remove-Item $path -ErrorAction SilentlyContinue
   try {
     [S]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400
     Send-Text $h "saved by smoke"
-    Cmd $h FileSave; Start-Sleep -Milliseconds 400
-    Check "Save wrote the file" (Test-Path $path) "$path is missing"
+    # Untitled: Save is Save As.
+    Cmd $h FileSave
+    Check "Save on an untitled document asks for a name" (FileBox-Choose "Save As" $path) "no Save As dialog"
+    Check "Save As wrote the file" (Wait-File $path) "$path is missing"
     if (Test-Path $path) {
       $text = [System.IO.File]::ReadAllText($path)
       Check "the file holds the document" ($text -eq "saved by smoke") ("file holds '$text'")
+      Check "a new file gets no BOM" (([System.IO.File]::ReadAllBytes($path)[0]) -ne 0xEF) "has a BOM"
     }
-    Check "Save clears the dirty flag" (Wait-Title $h "rusty-notes.txt $([char]0x2014) Rusty NotePad") ("got '" + (Title $h) + "'")
+    Check "Save clears the dirty flag and names the file" (Wait-Title $h "notes.txt $([char]0x2014) Rusty NotePad") ("got '" + (Title $h) + "'")
+    # Named now: Save writes straight to it, no dialog.
+    Send-Text $h " more"; Start-Sleep -Milliseconds 100
+    Cmd $h FileSave; Start-Sleep -Milliseconds 400
+    Check "Save on a named document does not ask" ((Find-OwnDialog) -eq [IntPtr]::Zero) "a dialog appeared"
+    Check "the named file was rewritten" (([System.IO.File]::ReadAllText($path)) -eq "saved by smoke more") "file not updated"
+    # New (clean: no question), then Open the file back through the dialog.
     Cmd $h FileNew
     Check "New forgets the file name" (Wait-Title $h $Clean) ("got '" + (Title $h) + "'")
     Cmd $h FileOpen
-    Check "Open names the file" (Wait-Title $h "rusty-notes.txt $([char]0x2014) Rusty NotePad") ("got '" + (Title $h) + "'")
+    Check "Open shows the dialog" (FileBox-Choose "Open" $path) "no Open dialog"
+    Check "Open names the file" (Wait-Title $h "notes.txt $([char]0x2014) Rusty NotePad") ("got '" + (Title $h) + "'")
     $got = Document-Text $h
-    Check "Open read the text back" ($got -eq "saved by smoke") ("document holds '$got'")
+    Check "Open read the text back" ($got -eq "saved by smoke more") ("document holds '$got'")
+    # Cancelling the Open dialog changes nothing.
+    Cmd $h FileNew; Start-Sleep -Milliseconds 200
+    Cmd $h FileOpen
+    Check "Open can be cancelled" (FileBox-Cancel "Open") "no Open dialog to cancel"
+    Start-Sleep -Milliseconds 300
+    Check "a cancelled Open leaves the document alone" (Wait-Title $h $Clean) ("got '" + (Title $h) + "'")
+    # A file that is not UTF-8 text (UTF-16: Notepad's old default) gets
+    # through the dialog and is refused by the floor: an error box, and
+    # the document is untouched.
+    $utf16 = Join-Path $dir "utf16.txt"
+    [System.IO.File]::WriteAllText($utf16, "not utf8", [System.Text.Encoding]::Unicode)
+    Cmd $h FileOpen
+    Check "Open of a UTF-16 file shows the dialog" (FileBox-Choose "Open" $utf16) "no Open dialog"
+    $d = Wait-OwnDialog
+    Check "a non-UTF-8 file is reported" ($d -ne [IntPtr]::Zero) "no error box"
+    if ($d -ne [IntPtr]::Zero) {
+      $sb = New-Object System.Text.StringBuilder 256; [void][S]::GetWindowText($d, $sb, 256)
+      Check "the error is about Open" ($sb.ToString() -eq "Open") ("box titled '$($sb.ToString())'")
+      Answer $d 1
+    }
+    Start-Sleep -Milliseconds 300
+    Check "a failed open leaves the document alone" (Wait-Title $h $Clean) ("got '" + (Title $h) + "'")
+    Remove-Item $utf16 -ErrorAction SilentlyContinue
   } finally {
     Remove-Item $path -ErrorAction SilentlyContinue
     Stop-App
@@ -431,7 +531,7 @@ function Scenario-SaveAndOpen {
 }
 
 function Scenario-UnsavedOnClose {
-  "unsaved changes: the X button asks first; Cancel keeps everything, No discards and exits"
+  "unsaved changes: the X button asks first; Cancel keeps everything, Yes saves (Save As) and exits"
   $h = Start-App
   [S]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400
   Send-Text $h "keep me"
@@ -448,24 +548,33 @@ function Scenario-UnsavedOnClose {
   Check "Cancel keeps the window open" (-not $script:p.HasExited) "the process exited after Cancel"
   Check "Cancel keeps the document dirty" (Wait-TitleLike $h "*Untitled*") ("got '" + (Title $h) + "'")
   Check "Cancel leaves no dialog up" ((Find-OwnDialog) -eq [IntPtr]::Zero) "a dialog is still up"
-  # YES on an UNTITLED document cannot save (no Save As dialog yet): the
-  # request is cancelled, the window stays, nothing is lost.
+  # YES on an UNTITLED document is "Save As, then go ahead". Backing out
+  # of the Save As means nothing was saved, so the request is off: the
+  # window stays, the document stays dirty.
   [S]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null   # WM_CLOSE
   $d = Wait-OwnDialog
   Check "X on a dirty document prompts again" ($d -ne [IntPtr]::Zero) "no dialog the second time"
   if ($d -eq [IntPtr]::Zero) { Stop-App; return }
   Answer $d 6
+  Check "Yes on an untitled document opens Save As" (FileBox-Cancel "Save As") "no Save As dialog"
   Start-Sleep -Milliseconds 300
-  Check "Yes on an untitled document keeps the window open" (-not $script:p.HasExited) "the process exited: nothing was saved, so nothing may be discarded"
-  # NO = discard and exit. This is the real teardown now: close() calls
-  # DestroyWindow, so WM_DESTROY posts the quit and WM_NCDESTROY frees the
-  # bundle (fix-list B). We prove the window handle itself is gone.
+  Check "backing out of Save As keeps the window open" (-not $script:p.HasExited) "the process exited: nothing was saved, so nothing may be discarded"
+  Check "backing out of Save As keeps the document dirty" (Wait-TitleLike $h "*Untitled*") ("got '" + (Title $h) + "'")
+  # The full Yes journey: X -> Yes -> Save As (name it) -> saved -> exits
+  # cleanly. This is the path the triad exists for.
+  $saved = Join-Path $env:TEMP "rusty-smoke-triage.txt"
+  Remove-Item $saved -ErrorAction SilentlyContinue
   [S]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   $d = Wait-OwnDialog
-  if ($d -ne [IntPtr]::Zero) { Answer $d 7 }
+  if ($d -eq [IntPtr]::Zero) { Stop-App; return }
+  Answer $d 6
+  Check "Yes opens Save As for an untitled document" (FileBox-Choose "Save As" $saved) "no Save As dialog"
+  Check "Yes saved the document on the way out" (Wait-File $saved) "$saved is missing"
+  if (Test-Path $saved) { Check "the saved file holds the document" (([System.IO.File]::ReadAllText($saved)) -eq "keep me") "wrong contents" }
   Start-Sleep -Milliseconds 1200; $p.Refresh()
-  Check "No (discard) exits" $p.HasExited "still running after No"
+  Check "Yes (saved) exits" $p.HasExited "still running after Yes + Save As"
   Check "the window was destroyed, not just abandoned" (-not [S]::IsWindow($h)) "HWND still valid: teardown skipped WM_DESTROY"
+  Remove-Item $saved -ErrorAction SilentlyContinue
   if ($p.HasExited) { $script:p = $null } else { Stop-App }
 }
 
@@ -477,6 +586,22 @@ function Scenario-AboutAndHelp {
   Check "About box appears" ($d -ne [IntPtr]::Zero) "no About dialog"
   if ($d -ne [IntPtr]::Zero) { Answer $d 1; Wait-Gone $d | Out-Null }
   Stop-App
+}
+
+function Scenario-NoDiscardsAndExits {
+  "unsaved changes: No discards and exits, with the real teardown"
+  $h = Start-App
+  [S]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400
+  Send-Text $h "throw away"
+  Start-Sleep -Milliseconds 100
+  [S]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null   # WM_CLOSE
+  $d = Wait-OwnDialog
+  if ($d -eq [IntPtr]::Zero) { Check "X on a dirty document prompts" $false "no dialog"; Stop-App; return }
+  Answer $d 7   # No = discard
+  Start-Sleep -Milliseconds 1200; $p.Refresh()
+  Check "No (discard) exits" $p.HasExited "still running after No"
+  Check "the window was destroyed, not just abandoned" (-not [S]::IsWindow($h)) "HWND still valid: teardown skipped WM_DESTROY"
+  if ($p.HasExited) { $script:p = $null } else { Stop-App }
 }
 
 function Scenario-CopyNothingIsSilent {
@@ -522,6 +647,7 @@ try {
   Scenario-PasteClean
   Scenario-SaveAndOpen
   Scenario-UnsavedOnClose
+  Scenario-NoDiscardsAndExits
   Scenario-CopyNothingIsSilent
   Scenario-AboutAndHelp
   Scenario-IdleIsIdle

@@ -73,9 +73,8 @@ impl AppState {
     }
 
     pub fn title(&self) -> String {
-        let file = self.file_name.as_deref().unwrap_or("Untitled");
         let star = if self.dirty { "*" } else { "" };
-        format!("{star}{file} \u{2014} Rusty NotePad")
+        format!("{star}{} \u{2014} Rusty NotePad", self.doc_name())
     }
 }
 
@@ -388,6 +387,8 @@ fn reason_for(kind: std::io::ErrorKind, writing: bool) -> String {
         (NotFound, false) => "the file does not exist".to_owned(),
         (PermissionDenied, true) => "the file is read-only or in use".to_owned(),
         (PermissionDenied, false) => "access is denied".to_owned(),
+        // decode()'s answer for not-UTF-8 or a NUL (really UTF-16).
+        (InvalidData, _) => "the file is not UTF-8 text".to_owned(),
         _ => "the system reported an error".to_owned(),
     }
 }
@@ -476,17 +477,17 @@ pub fn discard_verdict(s: &mut AppState, intent: Pending) -> Verdict {
 /// reports which button; the app remembers what was being attempted
 /// (`pending`) and says whether to go ahead.
 ///
-/// "Save first" needs a file to save to. A named document has one; an
-/// UNTITLED document does not, and until there is a Save As dialog the
-/// honest answer is "cancelled" - never a silent discard, never a pretend
-/// save.
+/// "Save first" authorises the floor to save and then go ahead. Whether a
+/// save actually HAPPENED is not the app's to know here - for an untitled
+/// document the floor must ask for a name, and the user can back out - so
+/// `may_discard` verifies it (the document is no longer dirty) before
+/// proceeding. A stale answer discards nothing.
 pub fn handle_consent(s: &mut AppState, consent: Consent) -> ConsentOutcome {
     let Some(_intent) = s.pending.take() else {
         // No question was pending (a stale answer). Nothing to finish.
         return ConsentOutcome::Stale;
     };
     match consent {
-        Consent::SaveAndProceed if s.file_name.is_none() => ConsentOutcome::Cancelled,
         Consent::SaveAndProceed | Consent::DiscardAndProceed => ConsentOutcome::Proceed,
         Consent::Cancel => ConsentOutcome::Cancelled,
     }
@@ -2425,6 +2426,21 @@ mod tests {
         );
     }
 
+    /// A file that is not UTF-8 (a UTF-16 file, Notepad's old default, or
+    /// binary) is refused by the floor as InvalidData. The user is told
+    /// WHAT is wrong with the file, not "the system reported an error".
+    #[test]
+    fn describe_says_when_a_file_is_not_text() {
+        let e = describe(&Incident::OpenFailed {
+            path: r"C:\notes\old.txt".into(),
+            kind: std::io::ErrorKind::InvalidData,
+        });
+        assert_eq!(
+            e.message,
+            "Could not open old.txt: the file is not UTF-8 text."
+        );
+    }
+
     /// The unsaved-changes question is the Notepad triad, and the document
     /// is called by its name (or Untitled).
     #[test]
@@ -2561,20 +2577,20 @@ otes	odo.txt"
         assert_eq!(s.pending, None);
     }
 
-    /// Yes on an UNTITLED document cannot save yet (no Save As dialog in
-    /// this wave): the request is cancelled, the user is told why, and
-    /// nothing is lost. The intent is forgotten so the next attempt asks
-    /// afresh.
+    /// Yes on an UNTITLED document is "Save As, then go ahead". The app
+    /// authorises it like any other save-first; whether a save actually
+    /// HAPPENED is the floor's to verify (the user can back out of the
+    /// Save As dialog), so handle_consent only says Proceed.
     #[test]
-    fn consent_save_on_untitled_cancels_and_explains() {
+    fn consent_save_on_untitled_is_authorized() {
         let mut s = dirty_state();
         discard_verdict(&mut s, Pending::Close);
         assert_eq!(
             handle_consent(&mut s, Consent::SaveAndProceed),
-            ConsentOutcome::Cancelled
+            ConsentOutcome::Proceed
         );
         assert_eq!(s.pending, None);
-        assert!(s.dirty, "nothing may be lost");
+        assert!(s.dirty, "authorising a save is not saving");
     }
 
     /// An answer with no question pending is stale: nothing happens.
@@ -2657,6 +2673,17 @@ otes	odo.txt"
             s.document, "a",
             "the stale surrogate half leaked into the new document"
         );
+    }
+
+    /// The title shows the FILE name, not the path: once the Save As
+    /// dialog hands back "C:\...\notes.txt", the title bar must read
+    /// "notes.txt - Rusty NotePad" like every other editor, not the path.
+    #[test]
+    fn title_shows_the_file_name_not_the_path() {
+        let mut s = state();
+        s.file_name = Some(r"C:\Users\x\Temp\notes.txt".into());
+        assert_eq!(s.title(), "notes.txt \u{2014} Rusty NotePad");
+        assert_eq!(s.doc_name(), "notes.txt");
     }
 
     /// Fix-list A: an EDIT forgets the goal column. Up captures the x of

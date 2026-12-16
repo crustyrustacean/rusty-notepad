@@ -475,9 +475,18 @@ fn open_file(hwnd: HWND) {
     if !may_discard(hwnd, app::Pending::Open) {
         return;
     }
-    // TODO(4): a real Open dialog. Until then, the one path the smoke
-    // test and the old hardcoding agree on.
-    open_path(hwnd, std::path::PathBuf::from("rusty-notes.txt"));
+    // Owned copy; the borrow ends here. [PAIN] #20: the dialog is modal
+    // and pumps, so WndProc re-enters while it is up - nothing borrowed
+    // from the bundle may be live across `choose`.
+    let current = bundle(hwnd)
+        .with_bundle(|b| b.state.save_target())
+        .flatten();
+    let current = current.as_deref().map(std::path::Path::new);
+    // PUMPS. Fresh fetches afterwards.
+    let Some(path) = super::dialog::choose(hwnd, super::dialog::Which::Open, current) else {
+        return; // cancelled, or failed (already logged)
+    };
+    open_path(hwnd, path);
 }
 
 /// Reads `path` and installs it. [PAIN] #40: this is THE door through
@@ -527,8 +536,12 @@ fn save_file(hwnd: HWND) {
     let path = match target {
         Some(path) => std::path::PathBuf::from(path),
         None => {
-            // TODO(4): Save As dialog. Until then, the fixed path.
-            std::path::PathBuf::from("rusty-notes.txt")
+            // Unnamed: this is "Save As" by another name. PUMPS; nothing
+            // below uses a pointer from above ([PAIN] #20).
+            let Some(path) = super::dialog::choose(hwnd, super::dialog::Which::Save, None) else {
+                return; // cancelled, or failed: nothing was written, and
+            }; // the document is still dirty
+            path
         }
     };
     let doc = super::file::Text { text, layout };
@@ -582,15 +595,13 @@ fn may_discard(hwnd: HWND, intent: app::Pending) -> bool {
             // the save fails, the whole request is off - the document is
             // still on screen, still dirty.
             if matches!(consent, app::Consent::SaveAndProceed) {
-                let (effect, title) = bundle(hwnd)
-                    .with_bundle(|b| {
-                        (
-                            app::handle_command(&mut b.state, Command::FileSave),
-                            b.state.title(),
-                        )
-                    })
-                    .unwrap_or((Effect::Nothing, String::new()));
-                execute(hwnd, effect, &title);
+                // Yes = save first. save_file is the same path as File >
+                // Save: for an unnamed document it asks for a name (Save
+                // As), and if the user backs out of THAT, nothing was
+                // saved - so the whole request is off, the way Windows' own
+                // apps behave. The document is still on screen, still
+                // dirty. Proceed only if it is now clean.
+                save_file(hwnd);
                 return bundle(hwnd)
                     .with_bundle(|b| !b.state.dirty)
                     .unwrap_or(false);
