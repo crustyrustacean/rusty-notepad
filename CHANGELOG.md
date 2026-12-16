@@ -5,7 +5,10 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
-## [Unreleased]
+## [0.7.2] - 2026-12-16
+
+A tooling release. No `src/` file changed: the binary is the 0.7.1
+binary. The version moves for the repo - the gate is now part of it.
 
 ### Added
 

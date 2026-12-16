@@ -272,7 +272,7 @@ In the order the need will be felt (✓ = shipped):
    `WM_SETTINGCHANGE`); a status bar (Ln/Col, size, scale); single instance
    with "Open with" from Explorer over `WM_COPYDATA` (`win/instance.rs`);
    owned menu and accelerator handles (`AutoMenu`). The smoke harness
-   (`tools/smoke.ps1`) drives the real window: ~70 checks, pixels included.
+   (`tools/smoke.ps1`) drives the real window: 71 checks, pixels included.
    **The gate** (`tools/gate.ps1`): fmt, clippy with `-D warnings`,
    test, release build, the harness - one command, run by
    `.githooks/pre-push` on every push, so nothing leaves the machine
