@@ -48,8 +48,11 @@ first — it explains the skeleton this repo stands on, including:
 - **The `WndProc` airlock** — the one place the floor reaches *up* into your
   code. Reentrancy hazards are converted from silent UB into loud panics
   (`RefCell` at the boundary).
-- **The honest [PAIN] list** — eleven annotated friction points, from
-  feature-gating guesswork to the `GetMessageW`-returns-−1-on-error trap.
+- **The honest [PAIN] list** — every friction point annotated at the line
+  that caused it, from feature-gating guesswork to the
+  `GetMessageW`-returns-−1-on-error trap. Numbered, and the numbers are
+  shared: this repo's fixes cite the same #46 the boilerplate's table
+  does, so a lesson learned in either is findable in both.
 
 Lessons flow **app → starter → next app**: this repo's bugs fixed the
 boilerplate (Result-returning handlers, the message-loop termination test,
