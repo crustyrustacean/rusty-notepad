@@ -206,22 +206,40 @@ function Wait-FileBox($title) {
 # ComboBoxEx32 with control id 1148 ("cmb13"), which owns an Edit; in the
 # old style it is the Edit with id 1001. Prefer 1148: in the Open dialog,
 # 1001 is the ADDRESS BAR's toolbar.
+# The file dialog's file-name box, or Zero. WAITS for it to exist.
+#
+# The dialog window is findable the instant it appears, but the
+# file-name box is not: the common dialog builds its shell band (address
+# bar, search, file-name box) asynchronously, and while it does, the
+# control id 1001 is a ToolbarWindow32 placeholder - WM_SETTEXT on it
+# "works" (reads back fine) and writes nothing to disk. Only once the
+# band settles is 1001 an Edit. So: poll for a control with a known id
+# whose class is Edit, and give up after 6 s. No number of milliseconds
+# is the right number; the thing itself is the signal. ([PAIN] #46.)
 function FileBox-Edit($d) {
-  foreach ($id in 1148, 1001) {
-    $script:fbEdit = [IntPtr]::Zero
-    $cb = [S+EnumProc]{ param($hw, $l) if ([S]::GetDlgCtrlID($hw) -eq $id) { $script:fbEdit = $hw; return $false }; return $true }
-    [void][S]::EnumChildWindows($d, $cb, [IntPtr]::Zero)
-    if ($script:fbEdit -ne [IntPtr]::Zero) { return $script:fbEdit }
+  for ($i = 0; $i -lt 60; $i++) {
+    foreach ($id in 1148, 1001) {
+      $script:fbEdit = [IntPtr]::Zero
+      $cb = [S+EnumProc]{ param($hw, $l)
+        if ([S]::GetDlgCtrlID($hw) -eq $id) {
+          $c = New-Object System.Text.StringBuilder 64; [void][S]::GetClassName($hw, $c, 64)
+          if ($c.ToString() -eq 'Edit') { $script:fbEdit = $hw; return $false }
+        }
+        return $true }
+      [void][S]::EnumChildWindows($d, $cb, [IntPtr]::Zero)
+      if ($script:fbEdit -ne [IntPtr]::Zero) { return $script:fbEdit }
+    }
+    Start-Sleep -Milliseconds 100
   }
   return [IntPtr]::Zero
 }
 # Answers a file dialog with a full path and OK. The dialog pre-fills its
-# file box during start-up, which can wipe a path set too early, so: let
-# it settle, then set + OK until the dialog actually goes away.
+# file box during start-up, which can wipe a path set too early, so the
+# edit is awaited (FileBox-Edit), and then set + OK until the dialog
+# actually goes away.
 function FileBox-Choose($title, $path) {
   $d = Wait-FileBox $title
   if ($d -eq [IntPtr]::Zero) { return $false }
-  Start-Sleep -Milliseconds 500
   foreach ($try in 1..3) {
     $e = FileBox-Edit $d
     if ($e -eq [IntPtr]::Zero) { break }
