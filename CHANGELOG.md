@@ -5,6 +5,40 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
+## [0.7.1] - 2026-12-16
+
+A tidy-up release: no new sub-systems, no behaviour change. Two things
+the alignment left undone - the one message the floor still worded, and
+a type whose name was a lie - done here, and in the boilerplate at the
+same time.
+
+### Changed
+
+- **The About box is the app's** (`app::about()`). It used to be built
+  in the airlock, two hardcoded strings in the floor - the one message
+  the user reads that the "app words, floor shows" rule did not cover.
+  It rides `Effect::Report` like every other message now, with the
+  version read from `Cargo.toml` at compile time so it cannot drift;
+  `Effect::About` is gone. The app's name is `app::APP_NAME`, one
+  spelling for the title bar, the About box and the bootstrap caption.
+- **`AppError` is `Notice`** - here and in the boilerplate. The type was
+  never only errors: the unsaved-changes question and the About box
+  already rode it, under `Severity::Question` and `Severity::Info`. The
+  name claimed otherwise. A `Notice` is "a message the app words, as
+  data"; `Severity` says which kind. `Notice::info` joins
+  `Notice::error` as the two acknowledge-only constructors.
+
+### Fixed
+
+- **The smoke harness raced the Save As dialog's teardown.** In the
+  unsaved-changes scenario, `FileBox-Cancel` posted Cancel and returned
+  without waiting for the common dialog to close; the next step's
+  `WM_CLOSE` landed while the box was still modal, was queued behind it,
+  and four checks failed three steps later for no visible reason. Not
+  an app bug - the 0.7.0 code fails the same way - and it is why the
+  0.7.0 "all green" did not reproduce. `FileBox-Cancel` now waits for
+  the box to be gone, as `FileBox-Choose` always did.
+
 ## [0.7.0] - 2026-12-16
 
 The alignment release: the editor's floor is now the boilerplate's floor.

@@ -5,6 +5,10 @@
 
 #![forbid(unsafe_code)]
 
+/// The app's name, from `Cargo.toml` at compile time. One spelling for
+/// the title bar, the About box, and whatever comes next.
+pub const APP_NAME: &str = "Rusty NotePad";
+
 #[derive(Debug, Default)]
 pub struct AppState {
     pub document: String,
@@ -80,7 +84,7 @@ impl AppState {
 
     pub fn title(&self) -> String {
         let star = if self.dirty { "*" } else { "" };
-        format!("{star}{} \u{2014} Rusty NotePad", self.doc_name())
+        format!("{star}{} \u{2014} {APP_NAME}", self.doc_name())
     }
 }
 
@@ -246,12 +250,12 @@ pub const MENU: &[Menu] = &[
 //
 // The app words every message the user reads; the floor only classifies a
 // failure into an `Incident` - plain data, no std::io::Error or HRESULT
-// crosses - and `describe` turns that into an `AppError`, a pure function
+// crosses - and `describe` turns that into a `Notice`, a pure function
 // with tests. The floor's `win/message.rs` shows the result and never
 // invents a word.
 // ---------------------------------------------------------------------------
 
-/// How serious an [`AppError`] is. The app picks the severity; the floor
+/// How serious a [`Notice`] is. The app picks the severity; the floor
 /// picks the icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -277,10 +281,15 @@ pub enum Question {
 }
 
 /// A message for the user, as data: everything the floor needs to show a
-/// dialog, and nothing that names a window.
+/// dialog, and nothing that names a window. One type for every message
+/// the app words - a failure, a question, a piece of information - with
+/// [`Severity`] saying which; the name is deliberately neutral, because
+/// an error report and the About box are the same kind of thing here: a
+/// notice the app words and the floor only shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppError {
-    /// The dialog's title: the operation that failed ("Open").
+pub struct Notice {
+    /// The dialog's title: the operation that failed ("Open"), or the
+    /// subject ("About Rusty NotePad").
     pub title: String,
     /// What happened, in the user's terms.
     pub message: String,
@@ -291,13 +300,23 @@ pub struct AppError {
     pub question: Option<Question>,
 }
 
-impl AppError {
+impl Notice {
     /// An error, which only acknowledges.
     pub fn error(title: &str, message: String) -> Self {
         Self {
             title: title.to_owned(),
             message,
             severity: Severity::Error,
+            question: None,
+        }
+    }
+
+    /// Information, which only acknowledges: the About box.
+    pub fn info(title: &str, message: String) -> Self {
+        Self {
+            title: title.to_owned(),
+            message,
+            severity: Severity::Info,
             question: None,
         }
     }
@@ -343,9 +362,9 @@ pub enum Incident {
 /// This is where the user-facing text lives, so it is where a test can
 /// read it. The floor's `execute` renders the result; it never invents a
 /// word.
-pub fn describe(incident: &Incident) -> AppError {
+pub fn describe(incident: &Incident) -> Notice {
     if let Incident::UnsavedChanges { name } = incident {
-        return AppError {
+        return Notice {
             title: "Unsaved changes".to_owned(),
             message: format!("Save changes to {name}?"),
             severity: Severity::Question,
@@ -356,13 +375,13 @@ pub fn describe(incident: &Incident) -> AppError {
         };
     }
     if let Incident::ClipboardBusy = incident {
-        return AppError::error(
+        return Notice::error(
             "Paste",
             "The clipboard is being used by another program. Try again in a moment.".to_owned(),
         );
     }
     if let Incident::ClipboardFailed { operation } = incident {
-        return AppError::error(operation, "The clipboard could not be used.".to_owned());
+        return Notice::error(operation, "The clipboard could not be used.".to_owned());
     }
     let (title, verb, path, kind) = match incident {
         Incident::OpenFailed { path, kind } => ("Open", "open", path, *kind),
@@ -376,7 +395,7 @@ pub fn describe(incident: &Incident) -> AppError {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned());
     let writing = matches!(incident, Incident::SaveFailed { .. });
-    AppError::error(
+    Notice::error(
         title,
         format!("Could not {verb} {name}: {}.", reason_for(kind, writing)),
     )
@@ -440,7 +459,7 @@ pub enum Verdict {
     /// Not now: a question is already pending.
     Refused,
     /// Ask this first, then report the answer with [`handle_consent`].
-    Ask(AppError),
+    Ask(Notice),
 }
 
 /// The user's answer to a pending question.
@@ -698,6 +717,21 @@ pub fn handle_settings_changed(s: &mut AppState, choice: ThemeChoice) -> Effect 
     Effect::Changed
 }
 
+/// What the About box says. The version is read from `Cargo.toml` at
+/// compile time (`env!`), so it cannot drift from the real one.
+pub fn about() -> Notice {
+    Notice::info(
+        &format!("About {APP_NAME}"),
+        format!(
+            "{} {}
+
+A Notepad on the win32 floor; Direct2D and DirectWrite for text, a windowless app layer above it.",
+            APP_NAME,
+            env!("CARGO_PKG_VERSION"),
+        ),
+    )
+}
+
 // Intentions for the floor to execute.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -706,8 +740,9 @@ pub enum Effect {
     Nothing,
     /// Caret moved; text unchanged.
     CaretMoved,
-    /// Show the user an error; nothing else changes.
-    Report(AppError),
+    /// Show the user a notice - a failure, a question, the About box;
+    /// nothing else changes.
+    Report(Notice),
     /// Replace the document with a new, empty one. The floor runs
     /// `may_discard` first; on Proceed it calls [`AppState::reset`].
     NewDocument,
@@ -720,7 +755,6 @@ pub enum Effect {
     SaveDocument,
     /// Put this text on the clipboard.
     CopyToClipboard(String),
-    About,
     Quit,
 }
 
@@ -751,7 +785,9 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
         },
         // The floor reads the clipboard first and calls `handle_paste` instead.
         Command::Paste | Command::PasteClean => Effect::Nothing,
-        Command::About => Effect::About,
+        // The box is platform work; the WORDS are the app's, as an owned
+        // Notice ([PAIN] #21, handled by construction, as ever).
+        Command::About => Effect::Report(about()),
         Command::SelectAll => {
             s.anchor = 0;
             s.move_caret(char_count(&s.document), true);
@@ -2575,7 +2611,7 @@ mod tests {
         assert_eq!(char_index_at(&s, 99), 3);
     }
 
-    // ---- typed errors: Incident -> AppError ------------------------------
+    // ---- typed errors: Incident -> Notice --------------------------------
     //
     // The app words every message the user reads; the floor only classifies
     // the failure into an Incident and shows what `describe` returns.
@@ -2687,6 +2723,43 @@ mod tests {
             "misfiled as a file error: {}",
             e.message
         );
+    }
+
+    /// The two constructors are the two severities that only acknowledge:
+    /// `error` is a failure, `info` is the About box. Same shape, one field
+    /// apart - which is the whole reason one type carries both.
+    #[test]
+    fn notice_constructors_differ_only_in_severity() {
+        let error = Notice::error("Open", "Could not open x.".to_owned());
+        let info = Notice::info("About", "Some information.".to_owned());
+        assert_eq!(error.severity, Severity::Error);
+        assert_eq!(info.severity, Severity::Info);
+        assert_eq!(error.question, None);
+        assert_eq!(info.question, None);
+        assert_eq!(error.title, "Open");
+        assert_eq!(info.title, "About");
+        assert_eq!(info.message, "Some information.");
+    }
+
+    /// The About box is app data: it names the app and the version Cargo
+    /// built it from, it is information rather than a question, and it
+    /// rides the effects engine like every other message. The floor never
+    /// words it.
+    #[test]
+    fn about_names_the_app_and_the_cargo_version() {
+        let a = about();
+        assert_eq!(a.title, format!("About {APP_NAME}"));
+        assert!(a.message.contains(APP_NAME), "{}", a.message);
+        assert!(
+            a.message.contains(env!("CARGO_PKG_VERSION")),
+            "{}",
+            a.message
+        );
+        assert_eq!(a.severity, Severity::Info);
+        assert_eq!(a.question, None, "information, not a question");
+        // And it rides the effects engine like every other message.
+        let mut s = AppState::default();
+        assert_eq!(handle_command(&mut s, Command::About), Effect::Report(a));
     }
 
     /// A document with no name is "Untitled" in the question.

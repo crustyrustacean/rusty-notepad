@@ -237,6 +237,12 @@ function FileBox-Cancel($title) {
   $d = Wait-FileBox $title
   if ($d -eq [IntPtr]::Zero) { return $false }
   Answer $d 2
+  # Wait for the box to actually go away. The common dialog tears down
+  # slowly, and a message posted to the window while it is still modal is
+  # queued BEHIND it: a later step's WM_CLOSE would land inside the
+  # still-running Save As, its prompt would never be found, and the
+  # scenario would fail four checks later for no visible reason.
+  Wait-Gone $d | Out-Null
   return $true
 }
 function Wait-Gone($d) {

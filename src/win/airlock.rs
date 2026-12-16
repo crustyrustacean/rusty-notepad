@@ -880,17 +880,6 @@ fn execute(hwnd: HWND, effect: Effect, title: &str) {
         Effect::NewDocument => new_file(hwnd),
         Effect::OpenDocument => open_file(hwnd),
         Effect::SaveDocument => save_file(hwnd),
-        Effect::About => {
-            super::message::show(
-                hwnd,
-                &app::AppError {
-                    title: "About Rusty NotePad".to_owned(),
-                    message: "Rusty NotePad -- built on the win32 floor".to_owned(),
-                    severity: app::Severity::Info,
-                    question: None,
-                },
-            );
-        }
         Effect::Quit => close(hwnd),
         Effect::CopyToClipboard(text) => {
             // The clipboard is shared; a failure here is not worth a dialog.
