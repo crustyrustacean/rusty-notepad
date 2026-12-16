@@ -710,17 +710,24 @@ function Paper-Colour($h, $name, $expect) {
   $c = $bmp.GetPixel([int]($bmp.Width / 2), [int]($bmp.Height / 2))
   $bmp.Dispose(); return $c
 }
-# The colour of the window's title bar, from a PrintWindow capture of the
-# whole window (frame included). Sampled right of the icon and left of the
-# caption buttons, a few rows down from the top edge: never on text.
-function Titlebar-Luma($h) {
-  $r = New-Object S+RECT; [S]::GetWindowRect($h, [ref]$r) | Out-Null
-  $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
-  $g = [System.Drawing.Graphics]::FromImage($bmp); $hdc = $g.GetHdc()
-  [S]::PrintWindow($h, $hdc, 2) | Out-Null; $g.ReleaseHdc($hdc); $g.Dispose()
-  $x = [int](($r.R - $r.L) * 0.6); $y = 12
-  $c = $bmp.GetPixel($x, $y); $bmp.Dispose()
-  return (0.2126 * $c.R + 0.7152 * $c.G + 0.0722 * $c.B) / 255.0
+# Whether the window's chrome is set to dark: the USE_IMMERSIVE_DARK_MODE
+# attribute, read back from DWM. This is what the app CONTROLS - it is the
+# boolean win/theme.rs sends - so it is the honest thing to assert.
+#
+# The previous check measured the title bar's luma from a pixel, and
+# assumed a title bar is either white or black. With "show accent colour
+# on title bars" on (ColorPrevalence = 1) the frame is the ACCENT, and a
+# dark accent reads as "dark" in both modes: the check passed or failed
+# on a desktop setting it never read. ([PAIN] #46 in the making: a pixel
+# test that encodes an assumption about the desktop tests the desktop.)
+# Returns $null if DWM will not answer, so the caller can skip rather than
+# guess.
+Add-Type -Namespace Dwm -Name Probe -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int s);' -ErrorAction SilentlyContinue
+function Titlebar-Dark($h) {
+  $v = -1
+  $hr = [Dwm.Probe]::DwmGetWindowAttribute($h, 20, [ref]$v, 4)
+  if ($hr -ne 0) { return $null }
+  return ($v -ne 0)
 }
 function Scenario-Theme {
   "theme: the palette follows the user's app mode, live"
@@ -737,9 +744,10 @@ function Scenario-Theme {
     Check "starts in the current app mode (paper $($c.R),$($c.G),$($c.B))" $ok "expected $($p[0]),$($p[1]),$($p[2])"
     # The chrome follows the palette: dark paper, dark title bar. The hint
     # goes out before the window is shown, so the first frame is right.
-    $tb = Titlebar-Luma $h
+    $tb = Titlebar-Dark $h
     $darkPaper = ((0.2126 * $p[0] + 0.7152 * $p[1] + 0.0722 * $p[2]) / 255.0) -lt 0.5
-    Check "the title bar matches the palette at start (luma $([math]::Round($tb, 2)))" (($tb -lt 0.5) -eq $darkPaper) "title bar luma $([math]::Round($tb, 2)) for a paper that is $(if ($darkPaper) { 'dark' } else { 'light' })"
+    if ($null -eq $tb) { "  skip  DWM would not report the chrome attribute" }
+    else { Check "the chrome hint matches the palette at start ($tb)" ($tb -eq $darkPaper) "hint is $tb for a paper that is $(if ($darkPaper) { 'dark' } else { 'light' })" }
     # Flip to the OTHER mode while the window is open: no restart, the
     # WM_SETTINGCHANGE arm re-reads and repaints.
     $other = if ($orig -eq 1) { 0 } else { 1 }
@@ -751,9 +759,10 @@ function Scenario-Theme {
     # [PAIN] #38: the hint is a boolean and BOTH values must be sent. A
     # dark -> light flip that only ever set dark chrome would leave the
     # title bar dark over light paper.
-    $tb = Titlebar-Luma $h
+    $tb = Titlebar-Dark $h
     $darkPaper = ((0.2126 * $q[0] + 0.7152 * $q[1] + 0.0722 * $q[2]) / 255.0) -lt 0.5
-    Check "the title bar follows the flip (luma $([math]::Round($tb, 2)))" (($tb -lt 0.5) -eq $darkPaper) "title bar luma $([math]::Round($tb, 2)) for a paper that is $(if ($darkPaper) { 'dark' } else { 'light' })"
+    if ($null -eq $tb) { "  skip  DWM would not report the chrome attribute" }
+    else { Check "the chrome hint follows the flip ($tb)" ($tb -eq $darkPaper) "hint is $tb for a paper that is $(if ($darkPaper) { 'dark' } else { 'light' })" }
     Set-AppMode $orig
     $c = Paper-Colour $h "theme-restored" $script:Palette.Paper
     $ok = ([Math]::Abs($c.R - $p[0]) -le 6 -and [Math]::Abs($c.G - $p[1]) -le 6 -and [Math]::Abs($c.B - $p[2]) -le 6)

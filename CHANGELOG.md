@@ -5,6 +5,31 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
+## [Unreleased]
+
+### Added
+
+- **The gate, and the hook that runs it.** `tools/gate.ps1` - the five
+  checks every release commit records (fmt, clippy with `-D warnings`,
+  test, release build, the smoke harness) as one command, byte-identical
+  to the boilerplate's; it reads the crate name from `Cargo.toml`.
+  `.githooks/pre-push` runs it on every push and refuses the push when
+  it fails; `git push --no-verify` is the override, and the script names
+  it when it refuses. Enable per clone with `git config core.hooksPath
+  .githooks`. It caught two harness bugs on its first run.
+
+### Fixed
+
+- **The theme check tested the desktop, not the app.** It measured the
+  title bar's luma from a pixel and assumed a title bar is white or
+  black. With "show accent colour on title bars" on, the frame is the
+  ACCENT: a dark accent read as "dark" in both modes, so the check
+  passed or failed on a setting it never read. It now reads the
+  `USE_IMMERSIVE_DARK_MODE` attribute back from DWM - the boolean the
+  app actually sends - and skips if DWM will not answer. The app was
+  correct throughout; verified by reintroducing the [PAIN] #38 bug and
+  watching the new check fail.
+
 ## [0.7.1] - 2026-12-16
 
 A tidy-up release: no new sub-systems, no behaviour change. Two things
