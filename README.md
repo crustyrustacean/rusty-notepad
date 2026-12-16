@@ -233,9 +233,12 @@ In the order the need will be felt (✓ = shipped):
    `caret` is a **char index**; UTF-16 and byte conversions happen only at
    the boundaries. Surrogate pairs (emoji) are recombined from consecutive
    `WM_CHAR`s and treated as one character throughout.
-6. **DPI awareness manifest** — half-collapsed into item 7 (text and layout
-   are DPI-scaled by the render target); what remains is the per-monitor
-   manifest so window chrome resizes crisply across mixed-DPI monitors.
+6. ✓ **DPI awareness** — per-monitor v2, declared at startup with
+   `SetProcessDpiAwarenessContext` rather than a manifest, so it lives in
+   source (the boilerplate's choice too). The window is sized in DIPs and
+   scaled once its DPI is known; `WM_DPICHANGED` rebuilds the target. The
+   smoke harness is DPI-aware as well and runs on a 125% desktop, which is
+   how the original "process is DPI-unaware" bug was caught ([PAIN] #29).
 7. ✓ **D2D/DirectWrite** — GPU-accelerated paint, real font shaping,
    replacing the GDI arm. Also **declared the rendering floor**: no lower
    than D2D/DWrite for pixels. (GDI renderer deleted; the lesson lives in
@@ -255,7 +258,16 @@ In the order the need will be felt (✓ = shipped):
    per-rule-tested `clean_text` (line endings, control and invisible
    characters, exotic spaces, curly quotes, trailing spaces, blank-line
    runs). Next in this area: undo/redo.
-10. **An HTTP fetcher** — the server-knowledge bridge: async runtime, event
+10. ✓ **The shell, aligned with the boilerplate (0.7.0)** — real Open / Save
+   As dialogs and a UTF-8 / BOM / CRLF file policy (`win/dialog.rs`,
+   `win/file.rs`); the Save / Don't save / Cancel triad on New, Open and
+   Exit, through one gate; typed errors (`Incident`); the palette following
+   the user's light / dark / High Contrast setting, live (`win/theme.rs`,
+   `WM_SETTINGCHANGE`); a status bar (Ln/Col, size, scale); single instance
+   with "Open with" from Explorer over `WM_COPYDATA` (`win/instance.rs`);
+   owned menu and accelerator handles (`AutoMenu`). The smoke harness
+   (`tools/smoke.ps1`) drives the real window: ~60 checks, pixels included.
+11. **An HTTP fetcher** — the server-knowledge bridge: async runtime, event
    bridge over the message pump, UI thread never blocks. The smallest app that
    demonstrates the whole circle.
 
