@@ -3,16 +3,16 @@
 // The only code that opens the Windows clipboard. Text in, text out. The
 // app layer decides what to copy and what to do with what was pasted.
 
-use windows::core::{Error, HRESULT, Result};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
     SetClipboardData,
 };
 use windows::Win32::System::Memory::{
-    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::core::{Error, HRESULT, Result};
 
 /// We could not take the clipboard after retrying.
 const E_CLIPBOARD_BUSY: HRESULT = HRESULT(0x800700AA_u32 as i32);

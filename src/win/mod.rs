@@ -7,14 +7,18 @@ mod clipboard;
 mod d2d;
 mod menu;
 
-use windows::core::{w, HSTRING, Result};
 use windows::Win32::{
     Graphics::Gdi::HBRUSH,
     System::LibraryLoader::GetModuleHandleW,
-    UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext},
-    UI::WindowsAndMessaging::{LoadCursorW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos},
+    UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    },
     UI::WindowsAndMessaging as wm,
+    UI::WindowsAndMessaging::{
+        LoadCursorW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos,
+    },
 };
+use windows::core::{HSTRING, Result, w};
 
 use crate::app;
 
@@ -22,12 +26,10 @@ use crate::app;
 ///
 /// # Errors
 ///
-/// The window or the menu could not be created.
-///
-/// # Panics
-///
-/// The Direct2D or DirectWrite factory could not be created (no GPU stack).
+/// The window, the menu, or the Direct2D / DirectWrite factory could not
+/// be created.
 pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
+    // SAFETY: no preconditions; None means the calling process's module.
     let hinstance = unsafe { GetModuleHandleW(None)? };
 
     // Per-monitor DPI awareness, BEFORE any window exists. Without this the
@@ -45,22 +47,39 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
         style: wm::WNDCLASS_STYLES(wm::CS_HREDRAW.0 | wm::CS_VREDRAW.0 | wm::CS_DBLCLKS.0),
         lpfnWndProc: Some(airlock::wndproc),
         hInstance: hinstance.into(),
+        // SAFETY: a shared system cursor with None for the instance; it is
+        // a shared resource, not ours to destroy.
         hCursor: unsafe { LoadCursorW(None, wm::IDC_ARROW)? },
         hbrBackground: HBRUSH::default(), // we paint everything
         lpszClassName: class_name,
         ..Default::default()
     };
-    unsafe { wm::RegisterClassExW(&wcex) };
+    // A zero atom is the only failure signal. Checked, because a class
+    // that failed to register makes CreateWindowExW fail with a less
+    // useful error - or, on a second run in one process, silently reuse
+    // whatever is registered under this name.
+    // SAFETY: `wcex` is fully initialized, including cbSize.
+    if unsafe { wm::RegisterClassExW(&wcex) } == 0 {
+        return Err(windows::core::Error::from_thread());
+    }
 
     let bundle = Box::new(airlock::WindowBundle {
         state: app::AppState::default(),
-        renderer: d2d::D2dRenderer::new().expect("D2D factories"),
+        renderer: d2d::D2dRenderer::new()?,
         caret_visible: true,
         focused: false,
         selecting: false,
     });
 
-    let hwnd = unsafe {
+    let raw_bundle: *mut airlock::WindowBundle = Box::into_raw(bundle);
+    // The pointer is reclaimed at WM_NCCREATE, which parks it in
+    // GWLP_USERDATA. If creation fails BEFORE that message arrives, the
+    // box is still ours and nobody else will free it: take it back.
+    // SAFETY: the class was just registered; `class_name`, the title
+    // HSTRING and `hinstance` are live for the call; `raw_bundle` is a
+    // boxed WindowBundle that WM_NCCREATE will claim, or that we reclaim
+    // below on failure.
+    let created = unsafe {
         wm::CreateWindowExW(
             wm::WINDOW_EX_STYLE(0),
             class_name,
@@ -73,21 +92,43 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
             None,
             None,
             Some(hinstance.into()),
-            // Reclaimed at WM_NCCREATE, which parks it in GWLP_USERDATA.
-            Some(Box::into_raw(bundle).cast()),
-        )?
+            Some(raw_bundle.cast()),
+        )
+    };
+    let hwnd = match created {
+        Ok(hwnd) => hwnd,
+        Err(e) => {
+            // SAFETY: WM_NCCREATE never ran (creation failed), so the
+            // pointer was never parked and this is its only owner.
+            drop(unsafe { Box::from_raw(raw_bundle) });
+            return Err(e);
+        }
     };
 
     // The window exists, so its monitor's DPI is known: scale the requested
     // size. The caller asked for `width` x `height` DIPs; CreateWindowExW
     // took pixels. An aware window that is not scaled is just a small
     // window on a scaled monitor.
+    // SAFETY: a plain query on a valid window.
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     let scale = dpi as f32 / 96.0;
-    let (w, h) = ((width as f32 * scale) as i32, (height as f32 * scale) as i32);
+    let (w, h) = (
+        (width as f32 * scale) as i32,
+        (height as f32 * scale) as i32,
+    );
     // SAFETY: plain Win32 call on a valid window.
-    unsafe { SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) }
-        .ok();
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            w,
+            h,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .ok();
 
     menu::install(hwnd)?;
     let accelerators = menu::build()?;
@@ -98,6 +139,8 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
     // `<= 0`: 0 = WM_QUIT; -1 = error (treating -1 as "keep going" spins hot).
     let mut msg = wm::MSG::default();
     loop {
+        // SAFETY: `msg` is a valid, writable MSG; the window filter is
+        // "any window of this thread". Returns -1 on error, handled below.
         let r = unsafe { wm::GetMessageW(&mut msg, None, 0, 0) };
         if r.0 <= 0 {
             break;
@@ -105,7 +148,10 @@ pub fn run(window_title: &str, width: i32, height: i32) -> Result<()> {
         if menu::translate(hwnd, accelerators, &msg) {
             continue;
         }
+        // SAFETY: `msg` was filled by GetMessageW above.
         let _ = unsafe { wm::TranslateMessage(&msg) };
+        // SAFETY: `msg` is a message GetMessageW returned for this thread,
+        // so its hwnd is either ours or null (a thread message).
         unsafe { wm::DispatchMessageW(&msg) };
     }
     Ok(())

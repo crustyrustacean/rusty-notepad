@@ -5,28 +5,28 @@
 // the state pointer is held across a call that can reenter this window
 // (MessageBoxW pumps); only owned values cross.
 
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::{
+    Foundation::RECT,
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     Graphics::Gdi::InvalidateRect,
     UI::Input::KeyboardAndMouse::{
         GetKeyState, SetFocus, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_SHIFT,
         VK_UP,
     },
-    Foundation::RECT,
     UI::WindowsAndMessaging::{
-        CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, KillTimer, MB_ICONWARNING,
-        MB_OK, MB_YESNO, MessageBoxW, PostQuitMessage, SWP_NOZORDER, SetTimer, SetWindowLongPtrW,
-        SetWindowPos, SetWindowTextW, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED,
-        WM_KILLFOCUS, WM_KEYDOWN, WM_CAPTURECHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-        WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
-        WM_SETFOCUS, WM_SIZE, WM_TIMER, IDYES,
+        CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, IDYES, KillTimer,
+        MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW, PostQuitMessage, SWP_NOZORDER, SetTimer,
+        SetWindowLongPtrW, SetWindowPos, SetWindowTextW, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
+        WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY,
+        WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER,
     },
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::core::{HSTRING, Result, w};
 
 use super::d2d::{self, D2dRenderer};
-use crate::app::{self, byte_offset, AppState, Command, Effect, Move};
+use crate::app::{self, AppState, Command, Effect, Move, byte_offset};
 
 pub struct WindowBundle {
     pub state: AppState,
@@ -41,12 +41,86 @@ pub struct WindowBundle {
 const CARET_TIMER_ID: usize = 1;
 const CARET_BLINK_MS: u32 = 530;
 
-// SAFETY: valid from WM_NCCREATE (park) through WM_NCDESTROY (free). WndProc
-// calls for one window arrive on one thread, serialized.
-unsafe fn bundle(hwnd: HWND) -> *mut WindowBundle {
-    unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowBundle }
+/// The boxed `WindowBundle`, as parked in the window's GWLP_USERDATA slot.
+///
+/// Not `Copy`, and never held across a call that pumps messages ([PAIN]
+/// #32): a `MessageBoxW` or a file dialog can deliver `WM_NCDESTROY`,
+/// which frees the bundle and nulls the slot - a stale copy would pass
+/// its own null check and use freed memory. Every access is a fresh
+/// `bundle(hwnd)` at the point of use.
+pub(super) struct BundlePtr(*mut WindowBundle);
+
+pub(super) fn bundle(hwnd: HWND) -> BundlePtr {
+    BundlePtr::get(hwnd)
 }
 
+impl BundlePtr {
+    /// Reads the slot. An isize claims to be a pointer and nothing verifies
+    /// it ([PAIN] #4): the only proof is the park/unpark discipline below.
+    fn get(hwnd: HWND) -> Self {
+        // SAFETY: plain Win32 call; the slot is ours from WM_NCCREATE on.
+        Self(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut WindowBundle)
+    }
+
+    fn park(self, hwnd: HWND) {
+        // SAFETY: plain Win32 call; the pointer is a live Box::into_raw.
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, self.0 as isize) };
+    }
+
+    fn unpark(hwnd: HWND) {
+        // SAFETY: plain Win32 call.
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
+    }
+
+    fn is_parked(&self) -> bool {
+        !self.0.is_null()
+    }
+
+    /// Runs `f` with the whole bundle if it is parked. The one checked
+    /// door to the raw pointer; `R` must not borrow from the bundle.
+    pub(super) fn with_bundle<R>(&self, f: impl FnOnce(&mut WindowBundle) -> R) -> Option<R> {
+        if self.0.is_null() {
+            return None;
+        }
+        // SAFETY: non-null, and valid from WM_NCCREATE (park) to
+        // WM_NCDESTROY (free) - and this type is never held across a pump,
+        // so "valid" holds for the whole call. WndProc calls for one window
+        // arrive on one thread, serialized, so the &mut is unaliased.
+        Some(f(unsafe { &mut *self.0 }))
+    }
+
+    /// Runs `f` with the state if it is parked. `R` must not borrow from it.
+    /// Unused until the typed-errors port replaces the `&str` titles with
+    /// state reads; kept because it is the door every state-only handler
+    /// in the boilerplate goes through.
+    #[allow(dead_code)]
+    pub(super) fn with<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
+        self.with_bundle(|b| f(&mut b.state))
+    }
+
+    /// As `with`, but read-only: for taking a snapshot.
+    pub(super) fn read<R>(&self, f: impl FnOnce(&AppState) -> R) -> Option<R> {
+        self.with_bundle(|b| f(&b.state))
+    }
+
+    /// Teardown: frees the boxed bundle, if parked. The one place the
+    /// pointer is consumed; called once, at `WM_NCDESTROY`, then `unpark`
+    /// so a late message finds null rather than freed memory.
+    fn free(self) {
+        if !self.0.is_null() {
+            // SAFETY: from `Box::into_raw` in `run`; freed once, because the
+            // caller unparks the slot immediately after; not aliased, because
+            // nothing holds a `BundlePtr` across a message.
+            drop(unsafe { Box::from_raw(self.0) });
+        }
+    }
+}
+
+/// The window procedure: a trampoline around a `Result`-returning body, so
+/// handler code can use `?`.
+///
+/// SAFETY: must be the WndProc of a window created with a `*mut WindowBundle`
+/// from `Box::into_raw` as lpParam.
 pub(super) unsafe extern "system" fn wndproc(
     hwnd: HWND,
     msg: u32,
@@ -54,29 +128,29 @@ pub(super) unsafe extern "system" fn wndproc(
     lparam: LPARAM,
 ) -> LRESULT {
     // WM_NCCREATE is the first message; park the pointer smuggled through
-    // CreateWindowExW's lpparam. Must fall through to DefWindowProcW.
+    // CreateWindowExW's lpParam. Must fall through to DefWindowProcW, which
+    // is why this returns nothing and the match below handles every message.
     if msg == WM_NCCREATE {
-        // SAFETY: lparam points to CREATESTRUCTW for this message.
+        // SAFETY: for WM_NCCREATE, lParam points at a CREATESTRUCTW owned
+        // by CreateWindowExW, valid for this call.
         let cs = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
-        let bundle_ptr = cs.lpCreateParams.cast::<WindowBundle>();
-        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, bundle_ptr as isize) };
+        BundlePtr(cs.lpCreateParams.cast::<WindowBundle>()).park(hwnd);
     }
 
-    // SAFETY: see `bundle`. After WM_NCDESTROY this reads the null written
-    // there; the null check in wndproc_inner makes late messages no-ops.
-    let bundle_ptr = unsafe { bundle(hwnd) };
-
-    // WM_NCDESTROY is the last message: free, then blind the slot.
-    if msg == WM_NCDESTROY && !bundle_ptr.is_null() {
-        // SAFETY: one Box::into_raw in run(), never freed elsewhere.
-        drop(unsafe { Box::from_raw(bundle_ptr) });
-        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
+    // WM_NCDESTROY is the last message: free, then blind the slot so any
+    // message that still arrives finds null, not freed memory.
+    if msg == WM_NCDESTROY {
+        bundle(hwnd).free();
+        BundlePtr::unpark(hwnd);
     }
 
-    match wndproc_inner(hwnd, msg, wparam, lparam, bundle_ptr) {
+    // A fresh read at the point of use: after WM_NCDESTROY this is null and
+    // every `with` below is a no-op that falls through to DefWindowProcW.
+    match wndproc_inner(hwnd, msg, wparam, lparam, &bundle(hwnd)) {
         Ok(lresult) => lresult,
         Err(e) => {
             eprintln!("wndproc error in msg {msg:#x}: {e}");
+            // SAFETY: the default action for any message is always sound.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
     }
@@ -87,9 +161,10 @@ fn wndproc_inner(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-    bundle_ptr: *mut WindowBundle,
+    b: &BundlePtr,
 ) -> Result<LRESULT> {
-    if bundle_ptr.is_null() {
+    if !b.is_parked() {
+        // SAFETY: the default action for any message is always sound.
         return Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) });
     }
 
@@ -97,12 +172,14 @@ fn wndproc_inner(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as u32;
             if let Some(command) = Command::from_id(id) {
-                // Borrow ends at the semicolon; execute() runs borrow-free.
-                let (effect, title) = {
-                    let b = unsafe { &mut *bundle_ptr };
-                    b.caret_visible = true;
-                    dispatch_command(hwnd, b, command)
-                };
+                // The borrow is the closure; execute() runs after it, borrow-
+                // free, because it may pump (the clipboard, a MessageBox).
+                let (effect, title) = b
+                    .with_bundle(|b| {
+                        b.caret_visible = true;
+                        dispatch_command(hwnd, b, command)
+                    })
+                    .unwrap_or((Effect::Nothing, String::new()));
                 execute(hwnd, effect, &title);
             }
             Ok(LRESULT(0))
@@ -110,11 +187,12 @@ fn wndproc_inner(
 
         WM_CHAR => {
             let unit = (wparam.0 & 0xFFFF) as u16;
-            let (effect, title) = {
-                let b = unsafe { &mut *bundle_ptr };
-                b.caret_visible = true;
-                (app::handle_code_unit(&mut b.state, unit), b.state.title())
-            };
+            let (effect, title) = b
+                .with_bundle(|b| {
+                    b.caret_visible = true;
+                    (app::handle_code_unit(&mut b.state, unit), b.state.title())
+                })
+                .unwrap_or((Effect::Nothing, String::new()));
             execute(hwnd, effect, &title);
             Ok(LRESULT(0))
         }
@@ -122,50 +200,62 @@ fn wndproc_inner(
         WM_KEYDOWN => {
             let key = (wparam.0 & 0xFFFF) as u16;
             // Shift at the moment the key was pressed: selects instead of moves.
+            // SAFETY: plain Win32 query with a documented virtual-key code.
             let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-            let (effect, title) = {
-                let b = unsafe { &mut *bundle_ptr };
-                b.caret_visible = true;
-                let effect = match key {
-                    k if k == VK_DELETE.0 => Some(app::handle_delete(&mut b.state)),
-                    k if k == VK_LEFT.0 => app::handle_move(&mut b.state, Move::Left, extend),
-                    k if k == VK_RIGHT.0 => app::handle_move(&mut b.state, Move::Right, extend),
-                    k if k == VK_HOME.0 => app::handle_move(&mut b.state, Move::LineStart, extend),
-                    k if k == VK_END.0 => app::handle_move(&mut b.state, Move::LineEnd, extend),
-                    k if k == VK_UP.0 => Some(move_vertical(b, true, extend)),
-                    k if k == VK_DOWN.0 => Some(move_vertical(b, false, extend)),
-                    _ => None,
-                };
-                let effect = effect.unwrap_or(Effect::Nothing);
-                // Moving the caret never changes the title.
-                let title = if effect == Effect::Changed { b.state.title() } else { String::new() };
-                (effect, title)
-            };
+            let (effect, title) = b
+                .with_bundle(|b| {
+                    b.caret_visible = true;
+                    let effect = match key {
+                        k if k == VK_DELETE.0 => Some(app::handle_delete(&mut b.state)),
+                        k if k == VK_LEFT.0 => app::handle_move(&mut b.state, Move::Left, extend),
+                        k if k == VK_RIGHT.0 => app::handle_move(&mut b.state, Move::Right, extend),
+                        k if k == VK_HOME.0 => {
+                            app::handle_move(&mut b.state, Move::LineStart, extend)
+                        }
+                        k if k == VK_END.0 => app::handle_move(&mut b.state, Move::LineEnd, extend),
+                        k if k == VK_UP.0 => Some(move_vertical(b, true, extend)),
+                        k if k == VK_DOWN.0 => Some(move_vertical(b, false, extend)),
+                        _ => None,
+                    };
+                    let effect = effect.unwrap_or(Effect::Nothing);
+                    // Moving the caret never changes the title.
+                    let title = if effect == Effect::Changed {
+                        b.state.title()
+                    } else {
+                        String::new()
+                    };
+                    (effect, title)
+                })
+                .unwrap_or((Effect::Nothing, String::new()));
             execute(hwnd, effect, &title);
             Ok(LRESULT(0))
         }
 
         WM_SETFOCUS => {
-            let b = unsafe { &mut *bundle_ptr };
-            b.focused = true;
-            b.caret_visible = true;
+            b.with_bundle(|b| {
+                b.focused = true;
+                b.caret_visible = true;
+            });
+            // SAFETY: `hwnd` is valid; the timer is ours and killed on blur.
             unsafe { SetTimer(Some(hwnd), CARET_TIMER_ID, CARET_BLINK_MS, None) };
+            // SAFETY: `hwnd` is valid; a null rect means the whole client.
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             Ok(LRESULT(0))
         }
 
         WM_KILLFOCUS => {
-            let b = unsafe { &mut *bundle_ptr };
-            b.focused = false;
+            b.with_bundle(|b| b.focused = false);
+            // SAFETY: `hwnd` is valid; a timer that is not set is a no-op.
             let _ = unsafe { KillTimer(Some(hwnd), CARET_TIMER_ID) };
+            // SAFETY: `hwnd` is valid; a null rect means the whole client.
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             Ok(LRESULT(0))
         }
 
         WM_TIMER => {
             if wparam.0 == CARET_TIMER_ID {
-                let b = unsafe { &mut *bundle_ptr };
-                b.caret_visible = !b.caret_visible;
+                b.with_bundle(|b| b.caret_visible = !b.caret_visible);
+                // SAFETY: `hwnd` is valid; a null rect means the whole client.
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
             Ok(LRESULT(0))
@@ -173,41 +263,50 @@ fn wndproc_inner(
 
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             // Clicking the client area also takes keyboard focus.
+            // SAFETY: `hwnd` is a valid window of this thread.
             let _ = unsafe { SetFocus(Some(hwnd)) };
+            // SAFETY: plain Win32 query with a documented virtual-key code.
             let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-            let hit = hit_test(hwnd, bundle_ptr, lparam);
-            let b = unsafe { &mut *bundle_ptr };
-            if let Some(utf16) = hit {
-                // A double-click reports the second press as its own message.
-                let index = app::char_index_at(&b.state, utf16 as usize);
-                let effect = if msg == WM_LBUTTONDBLCLK {
-                    app::handle_double_click(&mut b.state, index)
-                } else {
-                    app::handle_click(&mut b.state, index, extend)
-                };
-                finish_caret_move(hwnd, b, effect);
-            }
-            b.selecting = true;
+            let hit = hit_test(hwnd, b, lparam);
+            b.with_bundle(|b| {
+                if let Some(utf16) = hit {
+                    // A double-click reports the second press as its own message.
+                    let index = app::char_index_at(&b.state, utf16 as usize);
+                    let effect = if msg == WM_LBUTTONDBLCLK {
+                        app::handle_double_click(&mut b.state, index)
+                    } else {
+                        app::handle_click(&mut b.state, index, extend)
+                    };
+                    finish_caret_move(hwnd, b, effect);
+                }
+                b.selecting = true;
+            });
             // Capture so the drag continues when the pointer leaves the
             // window, and so the matching BUTTONUP reaches us regardless.
+            // SAFETY: `hwnd` is a valid window of this thread.
             let _ = unsafe { SetCapture(hwnd) };
             Ok(LRESULT(0))
         }
 
         WM_MOUSEMOVE => {
-            let b = unsafe { &mut *bundle_ptr };
-            if b.selecting && let Some(utf16) = hit_test(hwnd, bundle_ptr, lparam) {
-                let index = app::char_index_at(&b.state, utf16 as usize);
-                let effect = app::handle_drag(&mut b.state, index);
-                finish_caret_move(hwnd, b, effect);
+            let selecting = b.with_bundle(|b| b.selecting).unwrap_or(false);
+            if selecting && let Some(utf16) = hit_test(hwnd, b, lparam) {
+                b.with_bundle(|b| {
+                    let index = app::char_index_at(&b.state, utf16 as usize);
+                    let effect = app::handle_drag(&mut b.state, index);
+                    finish_caret_move(hwnd, b, effect);
+                });
             }
             Ok(LRESULT(0))
         }
 
         WM_LBUTTONUP => {
-            let b = unsafe { &mut *bundle_ptr };
-            if b.selecting {
-                b.selecting = false;
+            let selecting = b
+                .with_bundle(|b| std::mem::take(&mut b.selecting))
+                .unwrap_or(false);
+            if selecting {
+                // SAFETY: only the window that holds the capture is released;
+                // a window without capture is a no-op.
                 let _ = unsafe { ReleaseCapture() };
             }
             Ok(LRESULT(0))
@@ -215,17 +314,21 @@ fn wndproc_inner(
 
         WM_CAPTURECHANGED => {
             // Capture was taken away (another window, a menu); end the drag.
-            let b = unsafe { &mut *bundle_ptr };
-            b.selecting = false;
+            b.with_bundle(|b| b.selecting = false);
             Ok(LRESULT(0))
         }
 
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16; // 120 per notch
-            let b = unsafe { &mut *bundle_ptr };
-            // Three lines per notch at the current line height.
-            let step = -(delta as f32) / 120.0 * 3.0 * b.renderer.line_height();
-            let effect = app::scroll_by(&mut b.state, step);
+            // The effect is computed inside the borrow and executed after:
+            // execute() is the one thing here that could pump.
+            let effect = b
+                .with_bundle(|b| {
+                    // Three lines per notch at the current line height.
+                    let step = -(delta as f32) / 120.0 * 3.0 * b.renderer.line_height();
+                    app::scroll_by(&mut b.state, step)
+                })
+                .unwrap_or(Effect::Nothing);
             execute(hwnd, effect, "");
             Ok(LRESULT(0))
         }
@@ -235,9 +338,10 @@ fn wndproc_inner(
         // target cares: drop it, and the next paint rebuilds at the new DPI.
         // The reflow that follows can move the caret's line, so reveal it.
         WM_DPICHANGED => {
-            let b = unsafe { &mut *bundle_ptr };
-            b.renderer.dpi_changed();
-            b.state.forget_caret();
+            b.with_bundle(|b| {
+                b.renderer.dpi_changed();
+                b.state.forget_caret();
+            });
             // lParam points at Windows' suggested RECT for the new scale.
             // A null lParam is not a RECT - a message posted from outside
             // the process (a test harness, say) cannot carry a pointer that
@@ -246,6 +350,7 @@ fn wndproc_inner(
                 // SAFETY: for a genuine WM_DPICHANGED, lParam points at a
                 // RECT owned by the sender, valid for this call.
                 let r = unsafe { &*(lparam.0 as *const RECT) };
+                // SAFETY: `hwnd` is valid; the RECT is a plain struct.
                 let _ = unsafe {
                     SetWindowPos(
                         hwnd,
@@ -264,66 +369,93 @@ fn wndproc_inner(
         WM_SIZE => {
             let w = (lparam.0 & 0xFFFF) as u16 as i32;
             let h = ((lparam.0 >> 16) & 0xFFFF) as u16 as i32;
-            let b = unsafe { &mut *bundle_ptr };
-            let _ = app::handle_resize(&mut b.state, w, h);
-            b.state.forget_caret(); // reflow moves the caret's line
-            b.renderer.resize(hwnd, w, h)?;
-            // Client height in DIPs, so the app can reason about the view.
-            let (dpi_x, dpi_y) = b.renderer.dpi(hwnd);
-            b.state.view_height = h as f32 * 96.0 / dpi_y;
-            b.state.view_width = w as f32 * 96.0 / dpi_x;
-            app::clamp_scroll(&mut b.state);
+            b.with_bundle(|b| -> Result<()> {
+                let _ = app::handle_resize(&mut b.state, w, h);
+                b.state.forget_caret(); // reflow moves the caret's line
+                b.renderer.resize(hwnd, w, h)?;
+                // Client size in DIPs, so the app can reason about the view.
+                let (dpi_x, dpi_y) = b.renderer.dpi(hwnd);
+                b.state.view_height = h as f32 * 96.0 / dpi_y;
+                b.state.view_width = w as f32 * 96.0 / dpi_x;
+                app::clamp_scroll(&mut b.state);
+                Ok(())
+            })
+            .unwrap_or(Ok(()))?;
             Ok(LRESULT(0))
         }
 
         WM_PAINT => {
-            // Owned copy: no state borrow is live inside the renderer.
-            let b = unsafe { &mut *bundle_ptr };
-            b.state.padding = d2d::MARGIN;
-            let wide = b.state.document_utf16();
-            b.renderer.layout(hwnd, &wide)?;
-            // The layout reflects the current text: clamp to it, and bring
-            // the caret into view if it has left, before anything is drawn.
-            let b = unsafe { &mut *bundle_ptr };
-            b.state.content_height = b.renderer.content_height();
-            app::clamp_scroll(&mut b.state);
-            if let Some((_, y, h)) = b.renderer.caret_geometry(utf16_pos(&b.state), b.state.scroll_y) {
-                app::sync_caret(&mut b.state, y, h);
-            }
-            let caret = if b.focused && b.caret_visible { Some(utf16_pos(&b.state)) } else { None };
-            let scroll_y = b.state.scroll_y;
-            // Selection as (UTF-16 start, UTF-16 length) for the renderer.
-            let selection = b.state.selection().map(|r| {
-                (utf16_at(&b.state, r.start) as u32, (utf16_at(&b.state, r.end) - utf16_at(&b.state, r.start)) as u32)
-            });
-            b.renderer.draw(hwnd, caret, selection, scroll_y)?;
-
+            // Everything the renderer needs is copied out of the state first;
+            // no borrow is live inside the renderer.
+            b.with_bundle(|b| -> Result<()> {
+                b.state.padding = d2d::MARGIN;
+                let wide = b.state.document_utf16();
+                b.renderer.layout(hwnd, &wide)?;
+                // The layout reflects the current text: clamp to it, and
+                // bring the caret into view if it has left, before drawing.
+                b.state.content_height = b.renderer.content_height();
+                app::clamp_scroll(&mut b.state);
+                if let Some((_, y, h)) = b
+                    .renderer
+                    .caret_geometry(utf16_pos(&b.state), b.state.scroll_y)
+                {
+                    app::sync_caret(&mut b.state, y, h);
+                }
+                let caret = if b.focused && b.caret_visible {
+                    Some(utf16_pos(&b.state))
+                } else {
+                    None
+                };
+                let scroll_y = b.state.scroll_y;
+                // Selection as (UTF-16 start, UTF-16 length) for the renderer.
+                let selection = b.state.selection().map(|r| {
+                    (
+                        utf16_at(&b.state, r.start) as u32,
+                        (utf16_at(&b.state, r.end) - utf16_at(&b.state, r.start)) as u32,
+                    )
+                });
+                b.renderer.draw(hwnd, caret, selection, scroll_y)
+            })
+            .unwrap_or(Ok(()))?;
             Ok(LRESULT(0))
         }
 
         // The X button, Alt+F4: same question as File > Exit.
         WM_CLOSE => {
-            let b = unsafe { &mut *bundle_ptr };
-            let (effect, title) =
-                (app::handle_command(&mut b.state, Command::Exit), b.state.title());
+            let (effect, title) = b
+                .with_bundle(|b| {
+                    (
+                        app::handle_command(&mut b.state, Command::Exit),
+                        b.state.title(),
+                    )
+                })
+                .unwrap_or((Effect::Nothing, String::new()));
             execute(hwnd, effect, &title);
             Ok(LRESULT(0))
         }
 
         WM_DESTROY => {
+            // SAFETY: `hwnd` is valid; a timer that is not set is a no-op.
             let _ = unsafe { KillTimer(Some(hwnd), CARET_TIMER_ID) };
             // Only the app posts WM_QUIT; DefWindowProcW never does.
+            // SAFETY: no preconditions.
             unsafe { PostQuitMessage(0) };
+            // SAFETY: the default action for any message is always sound.
             Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
         }
 
-        _ => Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }),
+        _ => {
+            // SAFETY: the default action for any message is always sound.
+            Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
+        }
     }
 }
 
 /// UTF-16 text position of a char index.
 fn utf16_at(s: &AppState, char_index: usize) -> usize {
-    s.document[..byte_offset(&s.document, char_index)].encode_utf16().count()
+    s.document[..byte_offset(&s.document, char_index)]
+        .encode_utf16()
+        .count()
 }
 
 /// UTF-16 text position of the caret, in DirectWrite's units.
@@ -348,26 +480,29 @@ fn move_vertical(b: &mut WindowBundle, up: bool, extend: bool) -> Effect {
 use super::clipboard;
 
 /// Client-area pixel coordinates of a mouse message, as DIPs.
-fn client_dips(hwnd: HWND, bundle_ptr: *mut WindowBundle, lparam: LPARAM) -> (f32, f32) {
+fn client_dips(hwnd: HWND, b: &BundlePtr, lparam: LPARAM) -> (f32, f32) {
     let px = (lparam.0 & 0xFFFF) as u16 as i32;
     let py = ((lparam.0 >> 16) & 0xFFFF) as u16 as i32;
-    // SAFETY: `bundle_ptr` is valid for the duration of a WndProc call.
-    let (dpi_x, dpi_y) = unsafe { (*bundle_ptr).renderer.dpi(hwnd) };
-    (px as f32 * 96.0 / dpi_x, py as f32 * 96.0 / dpi_y)
+    // The window's DPI: the renderer's if it has a target, else the window's.
+    let dpi = b
+        .with_bundle(|b| b.renderer.dpi(hwnd))
+        .unwrap_or((96.0, 96.0));
+    (px as f32 * 96.0 / dpi.0, py as f32 * 96.0 / dpi.1)
 }
 
 /// The text position under a mouse message, in UTF-16 units.
-fn hit_test(hwnd: HWND, bundle_ptr: *mut WindowBundle, lparam: LPARAM) -> Option<u32> {
-    let (x, y) = client_dips(hwnd, bundle_ptr, lparam);
-    // SAFETY: `bundle_ptr` is valid for the duration of a WndProc call.
-    let b = unsafe { &*bundle_ptr };
-    b.renderer.hit_test(x, y, b.state.scroll_y)
+fn hit_test(hwnd: HWND, b: &BundlePtr, lparam: LPARAM) -> Option<u32> {
+    let (x, y) = client_dips(hwnd, b, lparam);
+    b.with_bundle(|b| b.renderer.hit_test(x, y, b.state.scroll_y))
+        .flatten()
 }
 
 /// Applies a caret/selection move: make the caret visible and repaint.
+/// Called from inside a `with_bundle` closure; `InvalidateRect` does not pump.
 fn finish_caret_move(hwnd: HWND, b: &mut WindowBundle, effect: Effect) {
     debug_assert!(matches!(effect, Effect::CaretMoved | Effect::Changed));
     b.caret_visible = true;
+    // SAFETY: `hwnd` is valid; a null rect means the whole client area.
     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
 }
 
@@ -383,7 +518,10 @@ fn dispatch_command(hwnd: HWND, b: &mut WindowBundle, command: Command) -> (Effe
         let Some(text) = clipboard::get_text(hwnd) else {
             return (Effect::Nothing, String::new());
         };
-        return (app::handle_paste(&mut b.state, &text, clean), b.state.title());
+        return (
+            app::handle_paste(&mut b.state, &text, clean),
+            b.state.title(),
+        );
     }
     let effect = app::handle_command(&mut b.state, command);
     (effect, b.state.title())
@@ -395,30 +533,38 @@ fn dispatch_command(hwnd: HWND, b: &mut WindowBundle, command: Command) -> (Effe
 /// first Effect::Changed - and the natural home of the boilerplate's
 /// unconditional `refresh_title` once that pattern is ported.
 pub(super) fn refresh_title(hwnd: HWND) {
-    // SAFETY: valid from WM_NCCREATE through WM_NCDESTROY (see `bundle`).
-    let b = unsafe { bundle(hwnd) };
-    if b.is_null() {
-        return;
+    let title = bundle(hwnd).read(app::AppState::title);
+    if let Some(title) = title {
+        // SAFETY: `hwnd` is valid; the HSTRING lives for the call, which
+        // cannot pump.
+        let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(title)) };
     }
-    // SAFETY: `b` was parked at WM_NCCREATE (before CreateWindowExW returns,
-    // which is before this runs) and is freed only at WM_NCDESTROY. Read
-    // only; the String is cloned out before SetWindowTextW, which cannot pump.
-    let title = unsafe { &*b }.state.title();
-    let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(title)) };
 }
 
+/// The one place an [`Effect`] becomes a Win32 call.
+///
+/// Takes only owned data (`title` is borrowed from a caller-owned String,
+/// `text` is by value) and never touches the bundle: `MessageBoxW` PUMPS
+/// messages, so by the time it returns the bundle may have been freed
+/// behind it (the user closed the window under the box). Nothing derived
+/// from the bundle may be alive across this function ([PAIN] #27, #32).
 fn execute(hwnd: HWND, effect: Effect, title: &str) {
     match effect {
         Effect::Changed => {
+            // SAFETY: `hwnd` is valid; the HSTRING lives for the call.
             let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(title)) };
+            // SAFETY: `hwnd` is valid; a null rect means the whole client.
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
         }
         // Text unchanged: repaint only.
         Effect::CaretMoved => {
+            // SAFETY: `hwnd` is valid; a null rect means the whole client.
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
         }
         Effect::Nothing => {}
         Effect::ConfirmDiscard => {
+            // SAFETY: `hwnd` is valid; the strings live for the call. The
+            // box pumps - see the function comment for why that is fine.
             let answer = unsafe {
                 MessageBoxW(
                     Some(hwnd),
@@ -428,10 +574,14 @@ fn execute(hwnd: HWND, effect: Effect, title: &str) {
                 )
             };
             if answer == IDYES {
+                // SAFETY: no preconditions. (Fix-list item B: this should
+                // DestroyWindow so WM_DESTROY posts the quit and the bundle
+                // is freed; the `close()` port in Wave 2 replaces it.)
                 unsafe { PostQuitMessage(0) };
             }
         }
         Effect::About => {
+            // SAFETY: `hwnd` is valid; the strings live for the call.
             unsafe {
                 MessageBoxW(
                     Some(hwnd),
@@ -441,9 +591,14 @@ fn execute(hwnd: HWND, effect: Effect, title: &str) {
                 )
             };
         }
-        Effect::Quit => unsafe { PostQuitMessage(0) },
+        Effect::Quit => {
+            // SAFETY: no preconditions. (Same note as ConfirmDiscard: the
+            // Wave 2 `close()` port turns this into DestroyWindow.)
+            unsafe { PostQuitMessage(0) };
+        }
         Effect::CopyToClipboard(text) => {
             // The clipboard is shared; a failure here is not worth a dialog.
+            // (The typed-errors item gives this a Report instead of `let _`.)
             let _ = clipboard::set_text(hwnd, &text);
         }
     }

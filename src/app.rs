@@ -12,16 +12,16 @@ pub struct AppState {
     pub dirty: bool,               // unsaved changes exist
     pub width: i32,                // client size, kept current by Resize
     pub height: i32,
-    pub caret: usize,              // char index into `document`; always <= char count
-    pub anchor: usize,             // selection start as a char index; equals `caret` when nothing is selected
+    pub caret: usize,  // char index into `document`; always <= char count
+    pub anchor: usize, // selection start as a char index; equals `caret` when nothing is selected
     pub pending_surrogate: Option<u16>, // high half of a split UTF-16 character
     // View state, all in DIPs (1/96 inch). The floor measures; the app decides.
-    pub goal_x: Option<f32>,       // x the caret aims for on Up/Down
-    pub scroll_y: f32,             // text scrolled off the top; >= 0
-    pub view_height: f32,          // client height in DIPs; 0 until the first WM_SIZE
-    pub view_width: f32,           // client width in DIPs
-    pub content_height: f32,       // laid-out text height, measured by the floor
-    pub padding: f32,              // blank band above the text and below the last line
+    pub goal_x: Option<f32>, // x the caret aims for on Up/Down
+    pub scroll_y: f32,       // text scrolled off the top; >= 0
+    pub view_height: f32,    // client height in DIPs; 0 until the first WM_SIZE
+    pub view_width: f32,     // client width in DIPs
+    pub content_height: f32, // laid-out text height, measured by the floor
+    pub padding: f32,        // blank band above the text and below the last line
     /// Caret index seen at the last paint. The caret is revealed only when
     /// this differs, so scrolling the view never pulls it back.
     caret_at_last_paint: Option<usize>,
@@ -40,12 +40,16 @@ impl AppState {
     /// The selected text as a char range, ordered, or `None` when the anchor
     /// and caret coincide.
     pub fn selection(&self) -> Option<std::ops::Range<usize>> {
-        (self.anchor != self.caret).then(|| self.anchor.min(self.caret)..self.anchor.max(self.caret))
+        (self.anchor != self.caret)
+            .then(|| self.anchor.min(self.caret)..self.anchor.max(self.caret))
     }
 
     pub fn selected_text(&self) -> &str {
         match self.selection() {
-            Some(r) => &self.document[byte_offset(&self.document, r.start)..byte_offset(&self.document, r.end)],
+            Some(r) => {
+                &self.document
+                    [byte_offset(&self.document, r.start)..byte_offset(&self.document, r.end)]
+            }
             None => "",
         }
     }
@@ -151,29 +155,71 @@ pub const MENU: &[Menu] = &[
     Menu {
         label: "&File",
         items: &[
-            MenuItem { label: "&New", command: Some(Command::FileNew) },
-            MenuItem { label: "&Open", command: Some(Command::FileOpen) },
-            MenuItem { label: "&Save", command: Some(Command::FileSave) },
-            MenuItem { label: "", command: None },
-            MenuItem { label: "E&xit", command: Some(Command::Exit) },
+            MenuItem {
+                label: "&New",
+                command: Some(Command::FileNew),
+            },
+            MenuItem {
+                label: "&Open",
+                command: Some(Command::FileOpen),
+            },
+            MenuItem {
+                label: "&Save",
+                command: Some(Command::FileSave),
+            },
+            MenuItem {
+                label: "",
+                command: None,
+            },
+            MenuItem {
+                label: "E&xit",
+                command: Some(Command::Exit),
+            },
         ],
     },
     Menu {
         label: "&Edit",
         items: &[
-            MenuItem { label: "Cu&t", command: Some(Command::Cut) },
-            MenuItem { label: "&Copy", command: Some(Command::Copy) },
-            MenuItem { label: "&Paste", command: Some(Command::Paste) },
-            MenuItem { label: "Paste Cle&an", command: Some(Command::PasteClean) },
-            MenuItem { label: "", command: None },
-            MenuItem { label: "Select &All", command: Some(Command::SelectAll) },
+            MenuItem {
+                label: "Cu&t",
+                command: Some(Command::Cut),
+            },
+            MenuItem {
+                label: "&Copy",
+                command: Some(Command::Copy),
+            },
+            MenuItem {
+                label: "&Paste",
+                command: Some(Command::Paste),
+            },
+            MenuItem {
+                label: "Paste Cle&an",
+                command: Some(Command::PasteClean),
+            },
+            MenuItem {
+                label: "",
+                command: None,
+            },
+            MenuItem {
+                label: "Select &All",
+                command: Some(Command::SelectAll),
+            },
         ],
     },
-    Menu { label: "&Format", items: &[] },
-    Menu { label: "&View", items: &[] },
+    Menu {
+        label: "&Format",
+        items: &[],
+    },
+    Menu {
+        label: "&View",
+        items: &[],
+    },
     Menu {
         label: "&Help",
-        items: &[MenuItem { label: "&About", command: Some(Command::About) }],
+        items: &[MenuItem {
+            label: "&About",
+            command: Some(Command::About),
+        }],
     },
 ];
 
@@ -228,7 +274,11 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
         Command::Cut => {
             let taken = s.selected_text().to_string();
             s.delete_selection();
-            if taken.is_empty() { Effect::Nothing } else { Effect::CopyToClipboard(taken) }
+            if taken.is_empty() {
+                Effect::Nothing
+            } else {
+                Effect::CopyToClipboard(taken)
+            }
         }
         Command::Copy => match s.selection() {
             None => Effect::Nothing,
@@ -293,7 +343,9 @@ impl AppState {
     /// Removes the selected text and puts the caret at where it started.
     /// Returns whether anything was deleted.
     fn delete_selection(&mut self) -> bool {
-        let Some(range) = self.selection() else { return false };
+        let Some(range) = self.selection() else {
+            return false;
+        };
         let start = byte_offset(&self.document, range.start);
         let end = byte_offset(&self.document, range.end);
         self.document.replace_range(start..end, "");
@@ -302,7 +354,6 @@ impl AppState {
         self.dirty = true;
         true
     }
-
 }
 
 // Vertical moves need line geometry the app layer does not have; the floor
@@ -330,7 +381,11 @@ pub fn handle_char(s: &mut AppState, ch: char) -> Effect {
 
 /// Pastes `text` at the caret, replacing any selection.
 pub fn handle_paste(s: &mut AppState, text: &str, clean: bool) -> Effect {
-    let text = if clean { clean_text(text) } else { text.to_string() };
+    let text = if clean {
+        clean_text(text)
+    } else {
+        text.to_string()
+    };
     if text.is_empty() {
         return Effect::Nothing;
     }
@@ -392,7 +447,7 @@ fn trim_trailing_spaces(text: &str) -> String {
         .map(|line| line.trim_end_matches(' '))
         .collect::<Vec<_>>()
         .join("\n")
-    + if text.ends_with('\n') { "\n" } else { "" }
+        + if text.ends_with('\n') { "\n" } else { "" }
 }
 
 /// Rule 7.
@@ -413,7 +468,6 @@ fn collapse_blank_lines(text: &str) -> String {
     out
 }
 
-
 /// Feeds one WM_CHAR code unit. Characters outside the BMP (emoji, rare CJK)
 /// arrive as two consecutive units: the first is parked until its partner
 /// arrives, and the pair is inserted as one character.
@@ -422,8 +476,9 @@ pub fn handle_code_unit(s: &mut AppState, unit: u16) -> Effect {
         // Second half of a pair.
         (Some(high), low @ 0xDC00..=0xDFFF) => {
             s.pending_surrogate = None;
-            let c = char::from_u32(0x10000 + ((high as u32 - 0xD800) << 10) + (low as u32 - 0xDC00))
-                .unwrap_or(REPLACEMENT);
+            let c =
+                char::from_u32(0x10000 + ((high as u32 - 0xD800) << 10) + (low as u32 - 0xDC00))
+                    .unwrap_or(REPLACEMENT);
             s.insert(c);
             Effect::Changed
         }
@@ -474,7 +529,10 @@ pub fn handle_backspace(s: &mut AppState) -> Effect {
         return Effect::Nothing;
     }
     let end = s.caret_offset();
-    let start = s.document[..end].char_indices().last().map_or(0, |(i, _)| i);
+    let start = s.document[..end]
+        .char_indices()
+        .last()
+        .map_or(0, |(i, _)| i);
     s.document.replace_range(start..end, "");
     s.caret -= 1;
     s.anchor = s.caret;
@@ -540,7 +598,11 @@ pub fn scroll_by(s: &mut AppState, delta: f32) -> Effect {
     let before = s.scroll_y;
     s.scroll_y += delta;
     clamp_scroll(s);
-    if (s.scroll_y - before).abs() > f32::EPSILON { Effect::CaretMoved } else { Effect::Nothing }
+    if (s.scroll_y - before).abs() > f32::EPSILON {
+        Effect::CaretMoved
+    } else {
+        Effect::Nothing
+    }
 }
 
 /// Horizontal moves are pure index math; Up/Down return `None` so the floor
@@ -552,17 +614,29 @@ pub fn handle_move(s: &mut AppState, move_: Move, extend: bool) -> Option<Effect
     // Without Shift, Left/Right first dismiss a selection: the caret goes to
     // the selection's near edge rather than one step past it.
     if let (false, Some(range), Move::Left | Move::Right) = (extend, s.selection(), move_) {
-        let edge = if move_ == Move::Left { range.start } else { range.end };
+        let edge = if move_ == Move::Left {
+            range.start
+        } else {
+            range.end
+        };
         s.move_caret(edge, false);
         s.goal_x = None;
         return Some(Effect::CaretMoved);
     }
     let target = match move_ {
         Move::Left => {
-            if s.caret == 0 { 0 } else { s.caret - 1 }
+            if s.caret == 0 {
+                0
+            } else {
+                s.caret - 1
+            }
         }
         Move::Right => {
-            if doc[at..].chars().next().is_some() { s.caret + 1 } else { s.caret }
+            if doc[at..].chars().next().is_some() {
+                s.caret + 1
+            } else {
+                s.caret
+            }
         }
         Move::LineStart => {
             let line_start = doc[..at].rfind('\n').map_or(0, |i| i + 1);
@@ -675,7 +749,9 @@ pub fn char_index_at(s: &AppState, utf16: usize) -> usize {
     chars
 }
 
+// Tests unwrap: that is what tests are for.
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -732,7 +808,10 @@ mod tests {
         let mut s = state();
         assert_eq!(handle_command(&mut s, Command::Exit), Effect::Quit);
         s.dirty = true;
-        assert_eq!(handle_command(&mut s, Command::Exit), Effect::ConfirmDiscard);
+        assert_eq!(
+            handle_command(&mut s, Command::Exit),
+            Effect::ConfirmDiscard
+        );
     }
 
     #[test]
@@ -750,7 +829,13 @@ mod tests {
 
     #[test]
     fn command_ids_round_trip() {
-        for c in [Command::FileNew, Command::FileOpen, Command::FileSave, Command::Exit, Command::About] {
+        for c in [
+            Command::FileNew,
+            Command::FileOpen,
+            Command::FileSave,
+            Command::Exit,
+            Command::About,
+        ] {
             assert_eq!(Command::from_id(c.id()), Some(c));
         }
         assert_eq!(Command::from_id(999), None);
@@ -810,7 +895,12 @@ mod tests {
 
     /// A document with the caret at `caret` and nothing selected.
     fn doc(text: &str, caret: usize) -> AppState {
-        AppState { document: text.into(), caret, anchor: caret, ..Default::default() }
+        AppState {
+            document: text.into(),
+            caret,
+            anchor: caret,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -895,7 +985,10 @@ mod tests {
     #[test]
     fn moves_are_char_indexed() {
         let mut s = doc("a\u{1F600}c", 0);
-        assert_eq!(handle_move(&mut s, Move::Right, false), Some(Effect::CaretMoved));
+        assert_eq!(
+            handle_move(&mut s, Move::Right, false),
+            Some(Effect::CaretMoved)
+        );
         assert_eq!(s.caret, 1);
         handle_move(&mut s, Move::Right, false);
         assert_eq!(s.caret, 2); // one press per emoji, not per byte or unit
@@ -917,7 +1010,10 @@ mod tests {
         handle_move(&mut s, Move::Left, false);
         handle_move(&mut s, Move::Left, false);
         assert_eq!(s.caret, 0);
-        assert_eq!(handle_move(&mut s, Move::Left, false), Some(Effect::CaretMoved));
+        assert_eq!(
+            handle_move(&mut s, Move::Left, false),
+            Some(Effect::CaretMoved)
+        );
         assert_eq!(s.caret, 0);
     }
 
@@ -1130,7 +1226,11 @@ mod tests {
         scroll_by(&mut s, 10_000.0);
         // The text ends at padding + content; the view shows its last
         // `view_height` DIPs, with padding left under the final line.
-        assert!((s.scroll_y - (505.83 + 16.0 - 181.0)).abs() < 0.01, "{}", s.scroll_y);
+        assert!(
+            (s.scroll_y - (505.83 + 16.0 - 181.0)).abs() < 0.01,
+            "{}",
+            s.scroll_y
+        );
         let text_bottom_on_screen = s.padding + s.content_height - s.scroll_y;
         assert!((text_bottom_on_screen - (181.0 - 8.0)).abs() < 0.01);
     }
@@ -1144,7 +1244,11 @@ mod tests {
         s.scroll_y = 100.0;
         // The caret is a full line above the view (Up from the first visible line).
         reveal(&mut s, -10.73, 18.73);
-        assert!((s.scroll_y - (100.0 - 8.0 - 10.73)).abs() < 0.01, "{}", s.scroll_y);
+        assert!(
+            (s.scroll_y - (100.0 - 8.0 - 10.73)).abs() < 0.01,
+            "{}",
+            s.scroll_y
+        );
     }
 
     #[test]
@@ -1420,7 +1524,10 @@ mod tests {
     fn copy_hands_the_selection_to_the_floor_and_changes_nothing() {
         let mut s = doc("hello world", 5);
         s.anchor = 0;
-        assert_eq!(handle_command(&mut s, Command::Copy), Effect::CopyToClipboard("hello".into()));
+        assert_eq!(
+            handle_command(&mut s, Command::Copy),
+            Effect::CopyToClipboard("hello".into())
+        );
         assert_eq!(s.document, "hello world");
         assert_eq!((s.caret, s.anchor), (5, 0)); // selection intact
         assert!(!s.dirty);
@@ -1436,7 +1543,10 @@ mod tests {
     fn cut_copies_and_deletes_the_selection() {
         let mut s = doc("hello world", 5);
         s.anchor = 0;
-        assert_eq!(handle_command(&mut s, Command::Cut), Effect::CopyToClipboard("hello".into()));
+        assert_eq!(
+            handle_command(&mut s, Command::Cut),
+            Effect::CopyToClipboard("hello".into())
+        );
         assert_eq!(s.document, " world");
         assert_eq!((s.caret, s.anchor), (0, 0));
         assert!(s.dirty);
@@ -1446,7 +1556,10 @@ mod tests {
     fn cut_a_backwards_selection_removes_the_same_text() {
         let mut s = doc("hello world", 0);
         s.anchor = 5;
-        assert_eq!(handle_command(&mut s, Command::Cut), Effect::CopyToClipboard("hello".into()));
+        assert_eq!(
+            handle_command(&mut s, Command::Cut),
+            Effect::CopyToClipboard("hello".into())
+        );
         assert_eq!(s.document, " world");
         assert_eq!((s.caret, s.anchor), (0, 0));
     }
@@ -1495,7 +1608,10 @@ mod tests {
     #[test]
     fn select_all_selects_the_whole_document() {
         let mut s = doc("abc\ndef", 5);
-        assert_eq!(handle_command(&mut s, Command::SelectAll), Effect::CaretMoved);
+        assert_eq!(
+            handle_command(&mut s, Command::SelectAll),
+            Effect::CaretMoved
+        );
         assert_eq!(s.selection(), Some(0..7));
         assert_eq!((s.anchor, s.caret), (0, 7));
     }
@@ -1503,7 +1619,10 @@ mod tests {
     #[test]
     fn select_all_on_an_empty_document_selects_nothing() {
         let mut s = state();
-        assert_eq!(handle_command(&mut s, Command::SelectAll), Effect::CaretMoved);
+        assert_eq!(
+            handle_command(&mut s, Command::SelectAll),
+            Effect::CaretMoved
+        );
         assert_eq!(s.selection(), None);
     }
 
@@ -1542,11 +1661,19 @@ mod tests {
         scroll_by(&mut s, -56.2);
         let after_wheel = s.scroll_y;
         sync_caret(&mut s, 210.47, 18.73); // caret now below the view, by choice
-        assert!((s.scroll_y - after_wheel).abs() < 0.01, "view snapped back: {}", s.scroll_y);
+        assert!(
+            (s.scroll_y - after_wheel).abs() < 0.01,
+            "view snapped back: {}",
+            s.scroll_y
+        );
         scroll_by(&mut s, -300.0);
         let after_wheel = s.scroll_y;
         sync_caret(&mut s, 510.0, 18.73);
-        assert!((s.scroll_y - after_wheel).abs() < 0.01, "view snapped back: {}", s.scroll_y);
+        assert!(
+            (s.scroll_y - after_wheel).abs() < 0.01,
+            "view snapped back: {}",
+            s.scroll_y
+        );
         assert_eq!(s.scroll_y, 0.0); // the 'a' is reachable again
     }
 
@@ -1601,7 +1728,11 @@ mod tests {
         // A resize that reflows the caret BELOW the view must reveal it.
         s.forget_caret();
         sync_caret(&mut s, 450.0, 18.73); // bottom 468.73 > 400 - 8
-        assert!((s.scroll_y - (468.73 - 392.0)).abs() < 0.01, "{}", s.scroll_y);
+        assert!(
+            (s.scroll_y - (468.73 - 392.0)).abs() < 0.01,
+            "{}",
+            s.scroll_y
+        );
     }
 
     #[test]
@@ -1651,7 +1782,10 @@ mod tests {
     /// Rule 5: curly quotes and dashes become ASCII.
     #[test]
     fn clean_normalises_punctuation() {
-        assert_eq!(clean_text("\u{201C}hi\u{201D} it\u{2019}s \u{2013} \u{2014} \u{2026}"), "\"hi\" it's - - ...");
+        assert_eq!(
+            clean_text("\u{201C}hi\u{201D} it\u{2019}s \u{2013} \u{2014} \u{2026}"),
+            "\"hi\" it's - - ..."
+        );
     }
 
     /// Rule 6: trailing spaces per line are removed. Tabs are left alone.
@@ -1680,7 +1814,10 @@ mod tests {
     /// two blank lines separate "Hi..." from "bye", so rule 7 leaves them.
     #[test]
     fn clean_combines_rules() {
-        assert_eq!(clean_text("\u{FEFF}Hi\u{2026}\r\n\r\n\r\n\tbye\u{00A0}\n"), "Hi...\n\n\n\tbye\n");
+        assert_eq!(
+            clean_text("\u{FEFF}Hi\u{2026}\r\n\r\n\r\n\tbye\u{00A0}\n"),
+            "Hi...\n\n\n\tbye\n"
+        );
     }
 
     /// Clean paste runs the clipboard text through `clean_text` first.
@@ -1735,10 +1872,18 @@ mod tests {
             (Command::About, 500),
         ];
         for (command, id) in smoke_table {
-            assert_eq!(command.id(), *id, "tools/smoke.ps1 $Ids drifted for {command:?}");
+            assert_eq!(
+                command.id(),
+                *id,
+                "tools/smoke.ps1 $Ids drifted for {command:?}"
+            );
         }
         // Every command is in the table, so a new one cannot be forgotten.
-        assert_eq!(smoke_table.len(), Command::ALL.len(), "a command is missing from the smoke $Ids table");
+        assert_eq!(
+            smoke_table.len(),
+            Command::ALL.len(),
+            "a command is missing from the smoke $Ids table"
+        );
     }
 
     // ---- word selection ---------------------------------------------------
