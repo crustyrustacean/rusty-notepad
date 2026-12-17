@@ -5,6 +5,54 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
+## [0.8.0] - 2026-12-17
+
+The icon release. Rusty NotePad has a face - and the repo learned how
+to put one in the executable, which is the part worth reading. One
+refactor follows it: the icon is a sub-system like the others, and
+the README now states what that means.
+
+### Added
+
+- **An application icon: paper and a rusty quill** (`97110b5`). Cream
+  paper with a folded corner, five lines of rust ink, a quill resting on
+  the last line, on a slate tile. The `.ico` carries **two drawings**:
+  a bold one for 16-32 px (the title bar, where it is seen most, and
+  where the detailed drawing was a smudge) and the detailed one for
+  48 and up. Each size is loaded from its own entry and never scaled.
+  Embedded by `build.rs` + `res/app.rc` through `embed-resource`
+  ([PAIN] #50: `.rc` paths resolve from the `.rc`'s directory).
+- **The icon pipeline, from source** (`7ec833c`). `assets/icon.svg` and
+  `icon-small.svg` are the drawings; `tools/render-icon.sh` rasterises
+  them with headless Chrome and packs the `.ico` with `tools/icopack`
+  (a throwaway crate, not in the workspace). The committed `.ico` is a
+  build product with a source, and the script reproduces it byte for
+  byte.
+- **Three smoke checks on the class icons**, red first. They read
+  `GCLP_HICON` / `GCLP_HICONSM`, not `WM_GETICON` ([PAIN] #48: which
+  reports window icons only, and truthfully says "none" for a class icon).
+
+### Changed
+
+- **`win/icon.rs` is a sub-system** (`1c6a8f7`). The load was two
+  functions in `mod.rs` - inside `run()`'s doc comment, where an
+  insertion had cut `# Errors` off from its function. Now: a header in
+  the house style, the public API in full (`IDI_APP`, `load`), the
+  `[PAIN]`s at the line ([PAIN] #47: `MAKEINTRESOURCE` is the integer
+  as the pointer's value). `mod.rs` calls it twice and knows nothing
+  about `PCWSTR`.
+- **The README's architecture tree was at 0.6.1** - six files under
+  `win/`, where there are eleven. Rewritten, followed by the rule the
+  modules follow: *a sub-system is two halves - the app decides, the
+  floor reports, they meet on plain owned data.* Then the code was
+  brought up to the claim: every sub-system's header now says
+  `SUB-SYSTEM` and lists its public API in full (three did not).
+  For the pick-it-up goal: read the tree, pick a row, read its header.
+
+The four `[PAIN]`s are #47-#50 in the shared table, in the
+boilerplate's README - which never had an icon, so the table learned
+too.
+
 ## [0.7.2] - 2026-12-16
 
 A tooling release. No `src/` file changed: the binary is the 0.7.1

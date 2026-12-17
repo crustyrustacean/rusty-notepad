@@ -19,12 +19,12 @@
 // own entry and never scaled: the 16px entry is drawn bold because a
 // 16px title bar is where the icon is seen most.
 //
-// [PAIN] (icon): LoadImageW's `name` is a PCWSTR, but for a resource
+// [PAIN] #47: LoadImageW's `name` is a PCWSTR, but for a resource
 // made from an integer ID it is MAKEINTRESOURCE(i) - the integer AS the
 // pointer's value, not a string at that address. There is no helper in
 // the windows crate; `PCWSTR(id as usize as *const u16)` is the idiom.
 //
-// [PAIN] (icon): WM_GETICON reports only WINDOW-level icons (set with
+// [PAIN] #48: WM_GETICON reports only WINDOW-level icons (set with
 // WM_SETICON) and returns 0 for a class icon - by design. A test that
 // wants to know whether the class has one reads GCLP_HICON /
 // GCLP_HICONSM (tools/smoke.ps1 does).
