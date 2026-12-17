@@ -1,6 +1,6 @@
 // res/app.rc
 //
-// The application icon. IDI_APP must match app.rs's IDI_APP: the code
+// The application icon. IDI_APP must match win/icon.rs's IDI_APP: the code
 // loads the icon by this integer, through LoadIconW's MAKEINTRESOURCE
 // convention (the "string" is the integer, in disguise).
 

@@ -1,9 +1,10 @@
 // src/win/airlock.rs
 //
-// The WndProc boundary: raw messages come in, safe summaries go to the app
-// layer, Effects come back and are executed here. No reference derived from
-// the state pointer is held across a call that can reenter this window
-// (MessageBoxW pumps); only owned values cross.
+// The airlock: the WndProc boundary. Not a sub-system but the seam every
+// sub-system's floor half is called from. Raw messages come in, safe
+// summaries go to the app layer, Effects come back and are executed here.
+// No reference derived from the state pointer is held across a call that
+// can reenter this window (MessageBoxW pumps); only owned values cross.
 
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};

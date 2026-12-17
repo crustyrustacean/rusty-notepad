@@ -1,7 +1,15 @@
 // src/win/clipboard.rs
 //
-// The only code that opens the Windows clipboard. Text in, text out. The
-// app layer decides what to copy and what to do with what was pasted.
+// SUB-SYSTEM: the clipboard. The only code that opens the Windows
+// clipboard. Text in, text out. The app layer decides what to copy and
+// what to do with what was pasted; this module only moves it.
+//
+// Public API, in full:
+//
+//   set_text    - put text on the clipboard (CF_UNICODETEXT only)
+//   get_text    - read it back; None when the clipboard is EMPTY (which is
+//                 not the same as busy - that is an Err)
+//   classify    - a Win32 error -> the ClipboardError the app can name
 
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{

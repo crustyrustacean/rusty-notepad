@@ -1,6 +1,6 @@
 // src/win/theme.rs
 //
-// Sub-system: the theme probes. The floor's half of theming: read the
+// SUB-SYSTEM: the theme probes. The floor's half of theming: read the
 // user's settings as PLAIN DATA (`ThemeChoice`), and set the window
 // chrome. The app layer decides what the choices mean (app.rs owns the
 // palettes and `theme_for`); nothing here returns a color.

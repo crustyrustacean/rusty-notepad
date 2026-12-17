@@ -7,13 +7,13 @@ mod clipboard;
 mod d2d;
 mod dialog;
 mod file;
+mod icon;
 mod instance;
 mod menu;
 mod message;
 mod theme;
 
 use windows::Win32::{
-    Foundation::HMODULE,
     Graphics::Gdi::HBRUSH,
     System::LibraryLoader::GetModuleHandleW,
     UI::HiDpi::{
@@ -21,11 +21,10 @@ use windows::Win32::{
     },
     UI::WindowsAndMessaging as wm,
     UI::WindowsAndMessaging::{
-        HICON, IMAGE_ICON, LR_SHARED, LoadCursorW, LoadImageW, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOZORDER, SetWindowPos,
+        LoadCursorW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos,
     },
 };
-use windows::core::{HSTRING, PCWSTR, Result};
+use windows::core::{HSTRING, Result};
 
 use crate::app;
 
@@ -35,34 +34,6 @@ use crate::app;
 ///
 /// The window, the menu, or the Direct2D / DirectWrite factory could not
 /// be created.
-/// The icon's resource ID. Must match `#define IDI_APP` in res/app.rc -
-/// the one integer two files must agree on; the .rc's comment says so too.
-const IDI_APP: u16 = 1;
-
-/// An icon from this module's resources, at `size` px, square.
-///
-/// `LoadImageW`'s `name` is a PCWSTR, but for a resource created from an
-/// integer ID it is MAKEINTRESOURCE(i): the integer AS the pointer's value,
-/// not a string. The .ico has an entry per size, so Windows picks the
-/// matching one rather than scaling the 32 down to a blurry 16.
-fn load_icon(hinstance: HMODULE, id: u16, size: i32) -> Result<HICON> {
-    let name = PCWSTR(id as usize as *const u16);
-    // SAFETY: `hinstance` is this process's module; `name` is a
-    // MAKEINTRESOURCE integer the resource compiler bound; LR_SHARED makes
-    // the handle the system's to keep, so nothing here destroys it.
-    let handle = unsafe {
-        LoadImageW(
-            Some(hinstance.into()),
-            name,
-            IMAGE_ICON,
-            size,
-            size,
-            LR_SHARED,
-        )
-    }?;
-    Ok(HICON(handle.0))
-}
-
 pub fn run(
     window_title: &str,
     width: i32,
@@ -114,13 +85,11 @@ pub fn run(
         // SAFETY: a shared system cursor with None for the instance; it is
         // a shared resource, not ours to destroy.
         hCursor: unsafe { LoadCursorW(None, wm::IDC_ARROW)? },
-        // The icon, from the resource build.rs embedded. Each size is
-        // loaded from its own entry in the .ico (LR_SHARED: the system
-        // caches and frees it, like the cursor). hIcon is the 32px one
-        // (Alt-Tab, taskbar); hIconSm the 16px one (title bar, menu) -
-        // which is why the .ico carries a drawing made for 16.
-        hIcon: load_icon(hinstance, IDI_APP, 32)?,
-        hIconSm: load_icon(hinstance, IDI_APP, 16)?,
+        // The icon (win/icon.rs). hIcon is the 32px one (Alt-Tab,
+        // taskbar); hIconSm the 16px one (title bar, menu) - each loaded
+        // from its own entry in the .ico, never scaled.
+        hIcon: icon::load(hinstance, icon::IDI_APP, 32)?,
+        hIconSm: icon::load(hinstance, icon::IDI_APP, 16)?,
         hbrBackground: HBRUSH::default(), // we paint everything
         lpszClassName: class_name,
         ..Default::default()

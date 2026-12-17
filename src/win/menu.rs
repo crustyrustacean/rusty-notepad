@@ -1,7 +1,15 @@
 // src/win/menu.rs
 //
-// Builds the Win32 menu bar and accelerator table from the declarative
-// app::MENU tree, and OWNS both handles.
+// SUB-SYSTEM: the menu. Builds the Win32 menu bar and accelerator table
+// from the declarative app::MENU tree (so labels, ids and shortcuts cannot
+// drift), and OWNS both handles.
+//
+// Public API, in full:
+//
+//   Menu::build  - the bar and the table, from app::MENU; fails whole
+//   Menu::attach - set the bar on the window (does NOT transfer ownership)
+//   Menu::accel  - the table, for the pump's TranslateAcceleratorW
+//   translate    - one message through the table; true if it was a shortcut
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{

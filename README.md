@@ -168,20 +168,52 @@ boundaries the compiler enforces:
 
 ```
 src/
-├── lib.rs          — module map
+├── lib.rs          — module map: `app` is the OS-blind state machine;
+│                     `win` is the only tree allowed to name windows::Win32
 ├── app.rs          — the app layer, #![forbid(unsafe_code)]: AppState,
 │                     Command, the declarative MENU, handlers -> Effects
-├── bin/main.rs     — the bootstrap: make state, make window, pump
+├── bin/main.rs     — the bootstrap: the launch path off argv, win::run
 └── win/            — the floor: the only tree that names windows::Win32
-    ├── mod.rs        — run(): register class, create window, message pump
-    ├── airlock.rs    — the WndProc boundary + Effect execution
+    ├── mod.rs        — run(): claim the instance, DPI, class, window,
+    │                 menu, pump. The sequence, nothing else.
+    ├── airlock.rs    — the WndProc boundary + Effect execution: the one
+    │                 place a message becomes an app handler call and an
+    │                 Effect becomes a Win32 call
+    ├── d2d.rs        — the D2D/DirectWrite renderer: layout, paint,
+    │                 selection rects, caret geometry, hit-testing
+    ├── menu.rs       — the menu bar and accelerator table, from app::Command
     ├── clipboard.rs  — the only code that opens the clipboard: text in,
     │                 text out, plain-text format only
-    ├── d2d.rs        — the D2D/DirectWrite renderer: paint, text layout,
-    │                 selection rects, caret geometry, hit-testing
-    └── menu.rs       — builds the menu and the accelerator table from the
-                      same app data (so labels, ids and shortcuts can't drift)
+    ├── file.rs       — the only code that touches the file system: UTF-8 /
+    │                 BOM / CRLF policy, read and write
+    ├── dialog.rs     — Open / Save As (GetOpenFileNameW / GetSaveFileNameW)
+    ├── message.rs    — message boxes: the floor's half of errors
+    ├── theme.rs      — the palette probes (registry, SPI_GETHIGHCONTRAST,
+    │                 GetSysColor) and the window's dark-mode chrome
+    ├── instance.rs   — single instance: the named mutex, WM_COPYDATA handoff
+    └── icon.rs       — the application icon: the resource ID and its load
+
+build.rs + res/app.rc + assets/   — the icon, as a resource compiled into
+                                    the exe by rc.exe (Windows SDK)
+tools/smoke.ps1                   — drives the real window: typed input,
+                                    dialogs, pixels, the clipboard
+tools/gate.ps1                    — fmt, clippy, test, build, smoke: the
+                                    one command that says "this may leave"
 ```
+
+**A sub-system is two halves.** Every row in `win/` above that is not
+`mod.rs` or `airlock.rs` is one half of a sub-system; the other half is in
+`app.rs`, and they meet on plain, owned data. The rule: *the app decides,
+the floor reports.* Theme is the model - `app.rs` owns the palettes and
+`theme_for`; `win/theme.rs` probes the registry and hands back a
+`ThemeChoice` struct, and could not name a colour policy if it wanted to.
+Instance: `decode_copydata` (what the bytes say) is pure and tested in the
+airlock; `instance.rs` (the mutex, the `SendMessageW`) is the Win32 half.
+Files, errors, clipboard: the same cut. **To add a sub-system, add both
+halves and name the data they meet on** - and the first line of the new
+`win/` file says `SUB-SYSTEM: ...` and lists its public API in full, as the
+others do. The app half lands in `cargo test`; the floor half lands in the
+smoke harness.
 
 1. **The windowing floor** (`src/win/`) — `windows::Win32::*`, raw and
    `unsafe`, C rules. The only tree allowed to name it. This floor is GDI-

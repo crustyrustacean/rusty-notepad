@@ -1,9 +1,28 @@
 // src/win/d2d.rs
 //
-// Direct2D/DirectWrite renderer. Factories and the text format live for the
-// window's lifetime; the render target (and its brushes) are rebuilt when
-// the GPU device is lost. Coordinates are DIPs: WM_SIZE gives physical
-// pixels, so paint() converts once via the target's DPI.
+// SUB-SYSTEM: the renderer. Direct2D/DirectWrite. Factories and the text
+// format live for the window's lifetime; the render target (and its
+// brushes) are rebuilt when the GPU device is lost. Coordinates are DIPs:
+// WM_SIZE gives physical pixels, so paint() converts once via the target's
+// DPI.
+//
+// Public API, in full (D2dRenderer unless named):
+//
+//   new / resize / dpi_changed   - lifetime: create, follow the window,
+//                                  drop the target when the DPI moves
+//   layout                       - lay the document AND the status panes out
+//                                  for the client size; measures nothing else
+//   draw                         - one frame; nothing between BeginDraw and
+//                                  EndDraw can fail ([PAIN] #12)
+//   selection_rects / caret_rect / caret_geometry - geometry the airlock
+//                                  asks for OUTSIDE the draw
+//   hit_test                     - click (DIPs) -> UTF-16 text position
+//   line_step / line_height      - what one Up/Down moves by
+//   layout_size / content_height - the view and the text, in DIPs, for the
+//                                  app's scroll arithmetic
+//   dpi                          - with a target, the target's; else the window's
+//   FONT_FAMILY / FONT_SIZE / MARGIN / STATUS_HEIGHT - the geometry constants
+//                                  the airlock and the app reason with
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{

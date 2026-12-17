@@ -1,6 +1,6 @@
 // src/win/dialog.rs
 //
-// Sub-system: the file dialogs. The floor's half of "which file?": the
+// SUB-SYSTEM: the file dialogs. The floor's half of "which file?": the
 // common dialogs' Open and Save boxes, returning a path as plain data.
 //
 // Public API, in full:
