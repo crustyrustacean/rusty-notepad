@@ -31,4 +31,7 @@ undocumented_unsafe_blocks = "deny"
 panic_in_result_fn = "deny"          # a Result-returning fn returns its errors
 unwrap_used = "warn"                 # outside tests, an unwrap is a crash waiting
 expect_used = "warn"
+
+[build-dependencies]
+embed-resource = "3.0.12"
 # ... but tests are allowed to unwrap: that is what tests are for.

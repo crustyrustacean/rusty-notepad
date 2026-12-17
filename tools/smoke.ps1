@@ -33,6 +33,8 @@ Add-Type @"
 using System; using System.Runtime.InteropServices; using System.Text;
 public class S {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hw, out uint pid);
+  [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")] public static extern IntPtr GetClassLongPtr(IntPtr hw, int index);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr LoadIcon(IntPtr hinst, IntPtr name);
   [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hw, EnumProc cb, IntPtr l);
   [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr hw);
   [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] public static extern IntPtr SendMessageS(IntPtr hw, uint m, IntPtr w, string l);
@@ -430,9 +432,16 @@ $Clean = "Untitled $([char]0x2014) Rusty NotePad"
 # ---- the scenarios ---------------------------------------------------------
 
 function Scenario-LaunchAndTitle {
-  "launch: the title is the document state"
+  "launch: the title is the document state, and the window has the app icon"
   $h = Start-App
   Check "fresh title" (Wait-Title $h $Clean) ("got '" + (Title $h) + "'")
+  # The icon is the CLASS's (WM_GETICON only reports window-level icons and
+  # returns 0 here, by design). Both sizes must be set, and neither may be
+  # the system default: IDI_APPLICATION is 32512, loaded with no instance.
+  $default = [S]::LoadIcon([IntPtr]::Zero, [IntPtr]32512)
+  $big = [S]::GetClassLongPtr($h, -14); $small = [S]::GetClassLongPtr($h, -34)
+  Check "the window class has a 32px icon, and it is ours" ($big -ne [IntPtr]::Zero -and $big -ne $default) "GCLP_HICON is $(if ($big -eq [IntPtr]::Zero) { 'null' } else { 'the system default' })"
+  Check "the window class has a 16px icon, and it is ours" ($small -ne [IntPtr]::Zero -and $small -ne $default) "GCLP_HICONSM is $(if ($small -eq [IntPtr]::Zero) { 'null' } else { 'the system default' })"
   Send-Text $h "hello"
   Check "typing dirties the title" (Wait-TitleLike $h "*Untitled*") ("got '" + (Title $h) + "'")
   $asked = New-Discarding $h 7

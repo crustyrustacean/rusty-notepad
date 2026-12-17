@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <clipPath id="tile"><rect x="0" y="0" width="256" height="256" rx="56"/></clipPath>
+  </defs>
+  <!-- Small sizes: the same identity as icon.svg (slate tile, cream paper,
+       rust lines, quill) drawn with no padding and double-weight strokes,
+       because at 16px a 6-unit line is a quarter of a pixel. -->
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="#2B2F36"/>
+  <g clip-path="url(#tile)">
+    <rect x="36" y="30" width="184" height="226" rx="10" fill="#F6EDD6"/>
+    <g stroke="#B0450F" stroke-width="18" stroke-linecap="round" fill="none">
+      <line x1="66" y1="96"  x2="190" y2="96"/>
+      <line x1="66" y1="136" x2="176" y2="136"/>
+      <line x1="66" y1="176" x2="136" y2="176"/>
+    </g>
+    <g transform="translate(140 176) rotate(-42)">
+      <path d="M0 0 L20 -7 L20 7 Z" fill="#2E2620"/>
+      <path d="M16 0 L112 0" stroke="#5A4B40" stroke-width="14" stroke-linecap="round"/>
+      <path d="M56 -7 Q60 -40 110 -50 Q120 -24 114 -7 Z" fill="#7E6C5C"/>
+      <path d="M56 7 Q60 40 110 50 Q120 24 114 7 Z" fill="#5E4E42"/>
+    </g>
+    <circle cx="143" cy="176" r="9" fill="#B0450F"/>
+  </g>
+</svg>
