@@ -1,9 +1,16 @@
-// src/app.rs
+// src/app/mod.rs
 //
 // The app layer: document state and reactions to OS events. Safe Rust only;
 // handlers mutate state and return Effects, which the floor executes.
+//
+// This file is the center: AppState, the Effects, command dispatch, and
+// what a finished file operation does to the document. Everything else is
+// one concern per file, re-exported here, so callers say `app::Name`.
 
 #![forbid(unsafe_code)]
+
+#[cfg(test)]
+mod testing;
 
 /// The app's name, from `Cargo.toml` at compile time. One spelling for
 /// the title bar, the About box, and whatever comes next.
@@ -1327,11 +1334,8 @@ pub fn char_index_at(s: &AppState, utf16: usize) -> usize {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use super::testing::{dirty_state, doc, state};
     use super::*;
-
-    fn state() -> AppState {
-        AppState::default()
-    }
 
     #[test]
     fn typing_dirties_and_changes() {
@@ -1494,16 +1498,6 @@ mod tests {
     }
 
     // ---- caret: editing at position ---------------------------------------
-
-    /// A document with the caret at `caret` and nothing selected.
-    fn doc(text: &str, caret: usize) -> AppState {
-        AppState {
-            document: text.into(),
-            caret,
-            anchor: caret,
-            ..Default::default()
-        }
-    }
 
     #[test]
     fn typing_inserts_at_caret_and_advances() {
@@ -2776,12 +2770,6 @@ mod tests {
     // The app remembers what was interrupted (not the floor), so the
     // answer is matched against the app's own memory, and a second request
     // arriving while the box is up is refused: the FIRST question wins.
-
-    fn dirty_state() -> AppState {
-        let mut s = state();
-        s.dirty = true;
-        s
-    }
 
     /// A clean document: nothing stands in the way, no question.
     #[test]
