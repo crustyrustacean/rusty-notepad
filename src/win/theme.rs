@@ -2,7 +2,7 @@
 //
 // SUB-SYSTEM: the theme probes. The floor's half of theming: read the
 // user's settings as PLAIN DATA (`ThemeChoice`), and set the window
-// chrome. The app layer decides what the choices mean (app.rs owns the
+// chrome. The app layer decides what the choices mean (app/theme.rs owns the
 // palettes and `theme_for`); nothing here returns a color.
 //
 // Public API, in full:

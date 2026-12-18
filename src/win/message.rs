@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // SUB-SYSTEM: message boxes (the floor's half of the error sub-system)
 //
-// The app words every message the user reads (app.rs: Notice); this
+// The app words every message the user reads (app/notice.rs: Notice); this
 // module only shows it. It owns exactly one Win32 call and one landmine.
 //
 // PUBLIC API
@@ -31,7 +31,7 @@ use windows::core::HSTRING;
 use crate::app::{Notice, Question, Severity};
 
 /// What the user answered, as plain data. The app decides what it means
-/// (app.rs: handle_consent) - the floor only reports which button.
+/// (app/consent.rs: handle_consent) - the floor only reports which button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Answer {
     Yes,
@@ -57,7 +57,7 @@ pub(super) fn show(hwnd: HWND, notice: &Notice) {
 
 /// Asks, and reports which button. [PAIN] #21 applies here too: the box
 /// pumps, and a second request arriving while it is up is the app's
-/// problem to refuse (app.rs: `pending`, ported with the triad in Wave 2).
+/// problem to refuse (app/mod.rs: `pending`, ported with the triad in Wave 2).
 pub(super) fn ask(hwnd: HWND, notice: &Notice) -> Answer {
     let question = notice.question.unwrap_or(Question::YesNo);
     // SAFETY: as above.

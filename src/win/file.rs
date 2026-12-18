@@ -1,7 +1,7 @@
 // src/win/file.rs
 //
 // SUB-SYSTEM: file I/O. The floor's half: the only code in the crate that
-// touches the disk. The app decides WHICH text and WHICH path (app.rs,
+// touches the disk. The app decides WHICH text and WHICH path (app/mod.rs,
 // `handle_load` / `handle_save_done`); this module moves the bytes.
 //
 // Public API, in full:

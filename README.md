@@ -170,8 +170,17 @@ boundaries the compiler enforces:
 src/
 ├── lib.rs          — module map: `app` is the OS-blind state machine;
 │                     `win` is the only tree allowed to name windows::Win32
-├── app.rs          — the app layer, #![forbid(unsafe_code)]: AppState,
-│                     Command, the declarative MENU, handlers -> Effects
+├── app/            — the app layer, #![forbid(unsafe_code)]
+│   ├── mod.rs        — AppState, Effect, command dispatch, file results;
+│   │                 re-exports the rest, so callers say `app::Name`
+│   ├── command.rs    — Command ids and shortcuts, the declarative MENU
+│   ├── edit.rs       — typing, deleting, pasting, caret and selection moves
+│   ├── clean.rs      — clean paste: the text rules
+│   ├── view.rs       — scrolling, revealing the caret, status bar text
+│   ├── notice.rs     — every message the user reads: Incident -> Notice
+│   ├── consent.rs    — the unsaved-changes question and its answer
+│   ├── theme.rs      — the palettes, and the choice between them
+│   └── testing.rs    — fixtures the app's tests share (test builds only)
 ├── bin/main.rs     — the bootstrap: the launch path off argv, win::run
 └── win/            — the floor: the only tree that names windows::Win32
     ├── mod.rs        — run(): claim the instance, DPI, class, window,
@@ -203,8 +212,8 @@ tools/gate.ps1                    — fmt, clippy, test, build, smoke: the
 
 **A sub-system is two halves.** Every row in `win/` above that is not
 `mod.rs` or `airlock.rs` is one half of a sub-system; the other half is in
-`app.rs`, and they meet on plain, owned data. The rule: *the app decides,
-the floor reports.* Theme is the model - `app.rs` owns the palettes and
+`app/`, and they meet on plain, owned data. The rule: *the app decides,
+the floor reports.* Theme is the model - `app/theme.rs` owns the palettes and
 `theme_for`; `win/theme.rs` probes the registry and hands back a
 `ThemeChoice` struct, and could not name a colour policy if it wanted to.
 Instance: `decode_copydata` (what the bytes say) is pure and tested in the
@@ -225,7 +234,7 @@ smoke harness.
    `ID2D1HwndRenderTarget` path is the chosen D2D level; a
    `ID2D1DeviceContext` + DirectComposition upgrade would be visiting the
    floor beneath this floor, and only a [PAIN] would justify it.)
-3. **The app** (`app.rs`) — document state, view state, and the reactions to
+3. **The app** (`src/app/`) — document state, view state, and the reactions to
    OS events, in safe Rust under `#![forbid(unsafe_code)]`: the OS is
    unreachable from it, so the state machine runs in `cargo test` with no
    window attached.
@@ -237,10 +246,10 @@ input. The three kinds of state stay separated — what the app is *about*
 (document), how you're *looking* at it (view), and what the OS owns
 (platform).
 
-**The app decides; the floor acts.** Handlers in `app.rs` return `Effect`s —
+**The app decides; the floor acts.** Handlers in `app/` return `Effect`s —
 intentions (`Changed`, `ConfirmDiscard`, `CopyToClipboard`, `Quit`, …) — and
 the floor's airlock executes them as Win32 calls. The clipboard follows the
-same rule: `app.rs` decides *what* text to copy and what to do with pasted
+same rule: `app/` decides *what* text to copy and what to do with pasted
 text; `win/clipboard.rs` is the only code that opens it, and handlers take
 and return `String`s, never a `HANDLE`. Supporting invariant: **owned data crosses every
 boundary**. No reference derived from the raw state pointer survives a call
@@ -266,7 +275,7 @@ In the order the need will be felt (✓ = shipped):
    text. Where editing gets genuinely hard. Built on DirectWrite's
    `IDWriteTextLayout`: `HitTestPoint` (click -> index) and
    `HitTestTextPosition` (index -> point) are the two primitives; all index
-   math, the goal column, and reveal-caret are pure and tested in `app.rs`.
+   math, the goal column, and reveal-caret are pure and tested in `app/`.
    `caret` is a **char index**; UTF-16 and byte conversions happen only at
    the boundaries. Surrogate pairs (emoji) are recombined from consecutive
    `WM_CHAR`s and treated as one character throughout.
