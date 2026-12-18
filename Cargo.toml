@@ -11,6 +11,12 @@ path = "src/bin/main.rs"
 windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Ole", "Win32_System_Memory", "Win32_Graphics", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_UI_Controls_Dialogs", "Win32_System_Registry", "Win32_UI_Accessibility", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_DataExchange", "Win32_System_Threading"] }
 windows-numerics = "0.101"
 
+[dev-dependencies]
+# The e2e harness (tests/e2e.rs) drives the real window through the same
+# `windows` crate the app uses - same version, same features - so there is
+# one Win32 binding in the repo and the shipped binary pays for none of it.
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
 [profile.release]
 # This app's hot path is inside DirectWrite and the GPU, so optimising our
 # own code for speed over size costs nothing measurable at runtime.

@@ -1,0 +1,193 @@
+//! `App`: the one object a scenario holds. Launch, wait, stop.
+//!
+//! The rule, from `[PAIN]` #46 and #51: wait for a CONDITION, never for
+//! time. Every method here that can race the app returns through
+//! `wait_for`, and every failure names what it was waiting for.
+use std::path::PathBuf;
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::HWND;
+
+use super::win;
+
+/// What went wrong, in the harness's words.
+#[derive(Debug)]
+pub struct Failure(pub String);
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+impl std::error::Error for Failure {}
+
+pub type Result<T> = std::result::Result<T, Failure>;
+
+pub fn fail<T>(what: impl Into<String>) -> Result<T> {
+    Err(Failure(what.into()))
+}
+
+/// Poll `f` until it returns `Some`, or `timeout` passes. The failure
+/// message is `what`, so a scenario reads like its own diagnosis:
+/// `wait_for("the title to go dirty", 5.s(), || ...)`.
+pub fn wait_for<T>(what: &str, timeout: Duration, mut f: impl FnMut() -> Option<T>) -> Result<T> {
+    let start = Instant::now();
+    loop {
+        if let Some(v) = f() {
+            return Ok(v);
+        }
+        if start.elapsed() > timeout {
+            return fail(format!("timed out after {timeout:?} waiting for {what}"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The exe under test: release, what ships, unless `RUSTY_EXE` says else.
+pub fn exe() -> PathBuf {
+    if let Some(p) = std::env::var_os("RUSTY_EXE") {
+        return PathBuf::from(p);
+    }
+    // Walk up from the test binary to the `target` directory: cargo
+    // puts the e2e exe somewhere under target/debug (and a build.rs
+    // adds a level), so count nothing - look for the dir named `target`.
+    // A harness may panic on "where am I": there is nothing to recover to.
+    #[allow(clippy::expect_used)]
+    let mut p = std::env::current_exe().expect("the test binary has a path");
+    loop {
+        if p.file_name().is_some_and(|n| n == "target") {
+            break;
+        }
+        if !p.pop() {
+            panic!("could not find target/ above the test binary");
+        }
+    }
+    p.push("release");
+    p.push("rusty-notepad.exe");
+    p
+}
+
+/// The app's window class - must match `instance.rs`. One spelling in
+/// the harness, as in `smoke.ps1`'s `$Class`.
+pub const CLASS: &str = "RustyNotePad";
+
+/// A running instance. Dropping it kills the process if it is still
+/// alive, so a failing scenario never leaves a window behind.
+pub struct App {
+    child: Child,
+    pub hwnd: HWND,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+impl App {
+    /// Launch with `args`, wait until the window has PAINTED FROM STATE,
+    /// and hand back the handle. "Painted from state" is the title: the
+    /// bootstrap caption is `APP_NAME` alone, and `title_text` is always
+    /// `<name> — APP_NAME`. That transition happens on the first paint
+    /// after `AppState` exists - after the DPI is applied, after a launch
+    /// path is opened - and it is what every scenario reads.
+    pub fn launch(args: &[&std::ffi::OsStr]) -> Result<App> {
+        win::init();
+        let exe = exe();
+        if !exe.exists() {
+            return fail(format!(
+                "{} does not exist - build --release first, or set RUSTY_EXE",
+                exe.display()
+            ));
+        }
+        let mut cmd = Command::new(&exe);
+        cmd.args(args);
+        let child = cmd
+            .spawn()
+            .map_err(|e| Failure(format!("launching {}: {e}", exe.display())))?;
+        let pid = child.id();
+        // Arm the kill BEFORE the first wait that can fail: `App`'s Drop
+        // is what stops a left-behind window, and a launch that times out
+        // "the window to exist" must not orphan the process it started.
+        let mut app = App {
+            child,
+            hwnd: HWND::default(),
+        };
+        app.hwnd = wait_for("the window to exist", secs(10), || {
+            win::find_by_class(pid, CLASS)
+        })?;
+        app.wait_ready()?;
+        Ok(app)
+    }
+
+    /// The first paint from state: the title carries the em dash the
+    /// bootstrap caption lacks. See `launch`.
+    pub fn wait_ready(&self) -> Result<()> {
+        wait_for(
+            "the first paint from state (the title to leave the bootstrap caption)",
+            secs(10),
+            || self.title().contains('\u{2014}').then_some(()),
+        )
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub fn title(&self) -> String {
+        win::text(self.hwnd)
+    }
+
+    pub fn type_text(&self, s: &str) {
+        win::type_text(self.hwnd, s);
+    }
+
+    /// A menu command by id - the same ids `app::Command::id()` mints.
+    pub fn command(&self, id: u32) {
+        win::command(self.hwnd, id);
+    }
+
+    pub fn client_rect(&self) -> windows::Win32::Foundation::RECT {
+        win::client_rect(self.hwnd)
+    }
+
+    /// Is the process still running?
+    pub fn alive(&mut self) -> bool {
+        self.child.try_wait().ok().flatten().is_none()
+    }
+
+    /// Wait for the process to exit; `what` names the expectation.
+    pub fn wait_exit(&mut self, what: &str) -> Result<std::process::ExitStatus> {
+        wait_for(what, secs(10), || self.child.try_wait().ok().flatten())
+    }
+
+    /// WM_CLOSE, then wait for the exit. A clean document closes without
+    /// asking; a dirty one raises the triad and this times out - which is
+    /// the scenario's signal, not a harness bug.
+    pub fn close(&mut self) -> Result<std::process::ExitStatus> {
+        win::close(self.hwnd);
+        self.wait_exit("the app to exit on WM_CLOSE")
+    }
+}
+
+/// `secs(5)`: a timeout, in seconds.
+pub fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+/// Run one scenario and turn a `Failure` into the test's panic - so the
+/// gate sees a normal failed test, with the diagnosis as its message.
+pub fn run(name: &str, f: fn() -> Result<()>) {
+    eprint!("  {name}: ");
+    match f() {
+        Ok(()) => eprintln!("ok"),
+        Err(e) => {
+            eprintln!("FAIL  {e}");
+            panic!("{name}: {e}");
+        }
+    }
+}
