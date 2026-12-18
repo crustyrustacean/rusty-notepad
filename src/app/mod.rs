@@ -1,0 +1,633 @@
+// src/app/mod.rs
+//
+// The app layer: document state and reactions to OS events. Safe Rust only;
+// handlers mutate state and return Effects, which the floor executes.
+//
+// This file is the center: AppState, the Effects, command dispatch, and
+// what a finished file operation does to the document. Everything else is
+// one concern per file, re-exported here, so callers say `app::Name`.
+
+#![forbid(unsafe_code)]
+
+mod clean;
+mod command;
+mod consent;
+mod edit;
+mod notice;
+#[cfg(test)]
+mod testing;
+mod theme;
+mod view;
+
+pub use clean::clean_text;
+pub use command::{Command, MENU, Menu, MenuItem};
+pub use consent::{Consent, ConsentOutcome, Pending, Verdict, discard_verdict, handle_consent};
+pub use edit::{
+    Move, byte_offset, char_count, char_index_at, handle_backspace, handle_char, handle_click,
+    handle_code_unit, handle_delete, handle_double_click, handle_drag, handle_move, handle_paste,
+    word_bounds,
+};
+pub use notice::{Incident, Notice, Question, Severity, about, describe};
+pub use theme::{
+    DARK, HIGH_CONTRAST, LIGHT, Rgba, Theme, ThemeChoice, handle_settings_changed, luma, theme_for,
+    wants_dark_chrome,
+};
+pub use view::{
+    clamp_scroll, handle_resize, line_col, reveal, scroll_by, status_text, sync_caret,
+    vertical_moved,
+};
+
+/// The app's name, from `Cargo.toml` at compile time. One spelling for
+/// the title bar, the About box, and whatever comes next.
+pub const APP_NAME: &str = "Rusty NotePad";
+
+#[derive(Debug, Default)]
+pub struct AppState {
+    pub document: String,
+    pub file_name: Option<String>, // None = Untitled
+    pub dirty: bool,               // unsaved changes exist
+    pub width: i32,                // client size, kept current by Resize
+    pub height: i32,
+    pub caret: usize,  // char index into `document`; always <= char count
+    pub anchor: usize, // selection start as a char index; equals `caret` when nothing is selected
+    pub pending_surrogate: Option<u16>, // high half of a split UTF-16 character
+    // View state, all in DIPs (1/96 inch). The floor measures; the app decides.
+    pub goal_x: Option<f32>, // x the caret aims for on Up/Down
+    pub scroll_y: f32,       // text scrolled off the top; >= 0
+    pub view_height: f32,    // client height in DIPs; 0 until the first WM_SIZE
+    pub view_width: f32,     // client width in DIPs
+    pub content_height: f32, // laid-out text height, measured by the floor
+    pub padding: f32,        // blank band above the text and below the last line
+    /// Dots per inch, measured by the floor; `None` until it has. Only the
+    /// status bar's scale pane reads it.
+    pub dpi: Option<f32>,
+    /// Caret index seen at the last paint. The caret is revealed only when
+    /// this differs, so scrolling the view never pulls it back.
+    caret_at_last_paint: Option<usize>,
+    /// The palette the window paints with. Decided by `theme_for` from
+    /// what the floor probed; a pure function of the settings.
+    pub theme: Theme,
+    /// A question is being asked: what we were trying to do when the
+    /// dirty document stopped us. The app remembers it (not the floor),
+    /// so the answer is matched against the app's own memory and a
+    /// second request arriving while the box is up can be refused.
+    pub pending: Option<Pending>,
+}
+
+impl AppState {
+    /// Moves the caret. `extend` keeps the anchor so the selection grows or
+    /// shrinks; otherwise the anchor follows and nothing is selected.
+    pub fn move_caret(&mut self, to: usize, extend: bool) {
+        self.caret = to.min(char_count(&self.document));
+        if !extend {
+            self.anchor = self.caret;
+        }
+    }
+
+    /// The selected text as a char range, ordered, or `None` when the anchor
+    /// and caret coincide.
+    pub fn selection(&self) -> Option<std::ops::Range<usize>> {
+        (self.anchor != self.caret)
+            .then(|| self.anchor.min(self.caret)..self.anchor.max(self.caret))
+    }
+
+    pub fn selected_text(&self) -> &str {
+        match self.selection() {
+            Some(r) => {
+                &self.document
+                    [byte_offset(&self.document, r.start)..byte_offset(&self.document, r.end)]
+            }
+            None => "",
+        }
+    }
+
+    pub fn document_utf16(&self) -> Vec<u16> {
+        self.document.encode_utf16().collect()
+    }
+
+    /// What to call the document in a message: its file name, or Untitled.
+    pub fn doc_name(&self) -> String {
+        let file = self.file_name.as_deref().unwrap_or("Untitled");
+        std::path::Path::new(file)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file.to_owned())
+    }
+
+    pub fn title(&self) -> String {
+        let star = if self.dirty { "*" } else { "" };
+        format!("{star}{} \u{2014} {APP_NAME}", self.doc_name())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// File I/O
+//
+// The app never touches the disk. File > Save and File > Open are
+// intentions (Effects) the floor carries out; the result comes back as
+// one of four calls:
+//
+//   handle_save_done(s, path)      the write succeeded
+//   handle_save_failed(s, incident)  it did not; `describe` words it
+//   handle_open_done(s, text, path)  a file was read
+//   handle_open_failed(s, incident)  it could not be
+//
+// POLICY, the part that matters: a failed save keeps the document dirty -
+// never pretend it was written. A failed open keeps the document exactly
+// as it was - the user's unsaved work is not destroyed by a file that
+// would not read. (Open is gated by may_discard beforehand, so by the time
+// handle_open_failed runs the user has already agreed to let it go; the
+// document is still not replaced with nothing.)
+
+/// The write succeeded: the document is clean under `path`.
+pub fn handle_save_done(s: &mut AppState, path: String) -> Effect {
+    s.file_name = Some(path);
+    s.dirty = false;
+    Effect::Changed
+}
+
+/// The write failed. The document stays dirty; the user is told.
+pub fn handle_save_failed(_s: &mut AppState, incident: &Incident) -> Effect {
+    Effect::Report(describe(incident))
+}
+
+/// A file was read: it becomes the document, named and clean, caret at
+/// the start.
+pub fn handle_open_done(s: &mut AppState, text: String, path: String) -> Effect {
+    s.document = text;
+    s.file_name = Some(path);
+    s.dirty = false;
+    s.caret = 0;
+    s.anchor = 0;
+    s.goal_x = None;
+    s.scroll_y = 0.0;
+    Effect::Changed
+}
+
+/// A file could not be read. The document is untouched; the user is told.
+pub fn handle_open_failed(_s: &mut AppState, incident: &Incident) -> Effect {
+    Effect::Report(describe(incident))
+}
+
+// Intentions for the floor to execute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    /// State changed: retitle and repaint.
+    Changed,
+    Nothing,
+    /// Caret moved; text unchanged.
+    CaretMoved,
+    /// Show the user a notice - a failure, a question, the About box;
+    /// nothing else changes.
+    Report(Notice),
+    /// Replace the document with a new, empty one. The floor runs
+    /// `may_discard` first; on Proceed it calls [`AppState::reset`].
+    NewDocument,
+    /// Open a file. The floor runs `may_discard`, shows the dialog, reads
+    /// the file, and calls `handle_open_done`.
+    OpenDocument,
+    /// Save the document. The floor writes to `save_target` (or asks for
+    /// a name when there is none) and calls `handle_save_done` or
+    /// `handle_save_failed`.
+    SaveDocument,
+    /// Put this text on the clipboard.
+    CopyToClipboard(String),
+    Quit,
+}
+
+pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
+    match command {
+        // The app authorises; the floor gates each of these with
+        // `may_discard(hwnd, intent)` BEFORE acting - the app never
+        // discards a document on its own.
+        Command::FileNew => Effect::NewDocument,
+        // The floor shows the dialog, reads the file, calls handle_open_done.
+        Command::FileOpen => Effect::OpenDocument,
+        // Save is platform work: the floor writes and comes back through
+        // handle_save_done / handle_save_failed.
+        Command::FileSave => Effect::SaveDocument,
+        Command::Exit => Effect::Quit,
+        Command::Cut => {
+            let taken = s.selected_text().to_string();
+            s.delete_selection();
+            if taken.is_empty() {
+                Effect::Nothing
+            } else {
+                Effect::CopyToClipboard(taken)
+            }
+        }
+        Command::Copy => match s.selection() {
+            None => Effect::Nothing,
+            Some(_) => Effect::CopyToClipboard(s.selected_text().to_string()),
+        },
+        // The floor reads the clipboard first and calls `handle_paste` instead.
+        Command::Paste | Command::PasteClean => Effect::Nothing,
+        // The box is platform work; the WORDS are the app's, as an owned
+        // Notice ([PAIN] #21, handled by construction, as ever).
+        Command::About => Effect::Report(about()),
+        Command::SelectAll => {
+            s.anchor = 0;
+            s.move_caret(char_count(&s.document), true);
+            s.goal_x = None;
+            Effect::CaretMoved
+        }
+    }
+}
+
+impl AppState {
+    pub fn reset(&mut self) {
+        self.document.clear();
+        self.caret = 0;
+        self.anchor = 0;
+        self.file_name = None;
+        self.dirty = false;
+        self.goal_x = None;
+        self.scroll_y = 0.0;
+        self.caret_at_last_paint = None;
+        self.pending_surrogate = None;
+        self.pending = None;
+    }
+
+    /// The path a save writes: the document's own file, or None when it
+    /// has never been saved and the floor needs to ask (Save As).
+    pub fn save_target(&self) -> Option<String> {
+        self.file_name.clone()
+    }
+
+    /// Makes the next paint reveal the caret even if its index is unchanged,
+    /// as after a resize reflows the text.
+    pub fn forget_caret(&mut self) {
+        self.caret_at_last_paint = None;
+    }
+}
+
+// Tests unwrap: that is what tests are for.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::testing::{doc, state};
+    use super::*;
+
+    #[test]
+    fn save_clears_dirty_and_names_file() {
+        // The app only expresses the intention; it never touches the disk,
+        // and the document is NOT clean until the floor reports the write.
+        let mut s = state();
+        s.document = "hello".into();
+        s.dirty = true;
+        assert_eq!(
+            handle_command(&mut s, Command::FileSave),
+            Effect::SaveDocument
+        );
+        assert!(s.dirty, "clean before the write happened");
+        assert_eq!(
+            handle_save_done(&mut s, r"C:\notes\hello.txt".into()),
+            Effect::Changed
+        );
+        assert!(!s.dirty);
+        assert_eq!(s.file_name.as_deref(), Some(r"C:\notes\hello.txt"));
+    }
+
+    #[test]
+    fn exit_clean_quits_dirty_asks() {
+        let mut s = state();
+        assert_eq!(handle_command(&mut s, Command::Exit), Effect::Quit);
+        s.dirty = true;
+        // Exit on a dirty document is still just "quit" from the app's
+        // side; the gate is discard_verdict, tested below.
+        assert_eq!(handle_command(&mut s, Command::Exit), Effect::Quit);
+    }
+
+    /// A named document is asked about by its file name, not its path.
+    #[test]
+    fn exit_dirty_with_a_file_names_the_file() {
+        let mut s = state();
+        s.dirty = true;
+        s.file_name = Some(r"C:\notes\todo.txt".into());
+        let Verdict::Ask(e) = discard_verdict(&mut s, Pending::Close) else {
+            panic!("not a question")
+        };
+        assert_eq!(e.message, "Save changes to todo.txt?");
+    }
+
+    #[test]
+    fn file_new_resets_everything() {
+        let mut s = state();
+        s.document = "stuff".into();
+        s.file_name = Some("rusty-notes.txt".into());
+        s.dirty = true;
+        // The app authorises and does NOT touch the document; the floor
+        // calls reset() once may_discard says go.
+        assert_eq!(
+            handle_command(&mut s, Command::FileNew),
+            Effect::NewDocument
+        );
+        assert_eq!(s.document, "stuff", "the app must not discard on its own");
+        s.reset();
+        assert_eq!(s.document, "");
+        assert_eq!(s.file_name, None);
+        assert!(!s.dirty);
+        assert_eq!(s.title(), "Untitled \u{2014} Rusty NotePad");
+    }
+
+    #[test]
+    fn new_and_open_reset_caret() {
+        let mut s = doc("abc", 2);
+        s.reset();
+        assert_eq!(s.caret, 0);
+    }
+
+    // ---- selection: an anchor plus the caret -----------------------------
+
+    #[test]
+    fn a_fresh_state_has_no_selection() {
+        let s = state();
+        assert_eq!(s.selection(), None);
+        assert_eq!(s.selected_text(), "");
+    }
+
+    #[test]
+    fn selection_is_the_text_between_anchor_and_caret() {
+        let mut s = doc("hello world", 5);
+        s.anchor = 0;
+        assert_eq!(s.selection(), Some(0..5));
+        assert_eq!(s.selected_text(), "hello");
+    }
+
+    #[test]
+    fn selection_is_ordered_whichever_end_the_caret_is() {
+        // Caret *before* the anchor: still a selection, read backwards.
+        let mut s = doc("hello world", 0);
+        s.anchor = 5;
+        assert_eq!(s.selection(), Some(0..5));
+        assert_eq!(s.selected_text(), "hello");
+    }
+
+    #[test]
+    fn anchor_equal_to_caret_is_no_selection() {
+        let mut s = doc("hello", 3);
+        s.anchor = 3;
+        assert_eq!(s.selection(), None);
+    }
+
+    #[test]
+    fn move_caret_without_extend_collapses_the_selection() {
+        let mut s = doc("hello world", 5);
+        s.anchor = 0; // "hello" selected
+        s.move_caret(7, false);
+        assert_eq!(s.caret, 7);
+        assert_eq!(s.selection(), None, "a plain move clears the selection");
+    }
+
+    #[test]
+    fn move_caret_with_extend_keeps_the_anchor() {
+        let mut s = doc("hello world", 5);
+        s.move_caret(8, true);
+        assert_eq!((s.anchor, s.caret), (5, 8));
+        assert_eq!(s.selected_text(), " wo"); // chars 5, 6, 7
+        s.move_caret(2, true); // back past the anchor
+        assert_eq!((s.anchor, s.caret), (5, 2));
+        assert_eq!(s.selection(), Some(2..5));
+    }
+
+    #[test]
+    fn extending_back_to_the_anchor_collapses() {
+        let mut s = doc("hello", 2);
+        s.move_caret(4, true);
+        assert!(s.selection().is_some());
+        s.move_caret(2, true);
+        assert_eq!(s.selection(), None);
+    }
+
+    #[test]
+    fn move_caret_clamps_to_the_document() {
+        let mut s = doc("abc", 0);
+        s.move_caret(99, true);
+        assert_eq!(s.caret, 3);
+    }
+
+    #[test]
+    fn new_and_open_clear_the_selection() {
+        let mut s = doc("abc", 3);
+        s.anchor = 0;
+        s.reset();
+        assert_eq!((s.caret, s.anchor, s.selection()), (0, 0, None));
+    }
+
+    // ---- clipboard commands ------------------------------------------------
+
+    #[test]
+    fn copy_hands_the_selection_to_the_floor_and_changes_nothing() {
+        let mut s = doc("hello world", 5);
+        s.anchor = 0;
+        assert_eq!(
+            handle_command(&mut s, Command::Copy),
+            Effect::CopyToClipboard("hello".into())
+        );
+        assert_eq!(s.document, "hello world");
+        assert_eq!((s.caret, s.anchor), (5, 0)); // selection intact
+        assert!(!s.dirty);
+    }
+
+    #[test]
+    fn copy_with_no_selection_is_a_noop() {
+        let mut s = doc("hello", 2);
+        assert_eq!(handle_command(&mut s, Command::Copy), Effect::Nothing);
+    }
+
+    #[test]
+    fn cut_copies_and_deletes_the_selection() {
+        let mut s = doc("hello world", 5);
+        s.anchor = 0;
+        assert_eq!(
+            handle_command(&mut s, Command::Cut),
+            Effect::CopyToClipboard("hello".into())
+        );
+        assert_eq!(s.document, " world");
+        assert_eq!((s.caret, s.anchor), (0, 0));
+        assert!(s.dirty);
+    }
+
+    #[test]
+    fn cut_a_backwards_selection_removes_the_same_text() {
+        let mut s = doc("hello world", 0);
+        s.anchor = 5;
+        assert_eq!(
+            handle_command(&mut s, Command::Cut),
+            Effect::CopyToClipboard("hello".into())
+        );
+        assert_eq!(s.document, " world");
+        assert_eq!((s.caret, s.anchor), (0, 0));
+    }
+
+    #[test]
+    fn cut_with_no_selection_is_a_noop() {
+        let mut s = doc("hello", 2);
+        assert_eq!(handle_command(&mut s, Command::Cut), Effect::Nothing);
+        assert_eq!(s.document, "hello");
+    }
+
+    #[test]
+    fn select_all_selects_the_whole_document() {
+        let mut s = doc("abc\ndef", 5);
+        assert_eq!(
+            handle_command(&mut s, Command::SelectAll),
+            Effect::CaretMoved
+        );
+        assert_eq!(s.selection(), Some(0..7));
+        assert_eq!((s.anchor, s.caret), (0, 7));
+    }
+
+    #[test]
+    fn select_all_on_an_empty_document_selects_nothing() {
+        let mut s = state();
+        assert_eq!(
+            handle_command(&mut s, Command::SelectAll),
+            Effect::CaretMoved
+        );
+        assert_eq!(s.selection(), None);
+    }
+
+    /// After consent to discard, `reset` produces the pristine document:
+    /// empty, clean, unnamed, caret at 0, no pending question.
+    #[test]
+    fn reset_is_pristine() {
+        let mut s = doc("keep me", 3);
+        s.dirty = true;
+        s.file_name = Some(
+            r"C:
+otes	odo.txt"
+                .into(),
+        );
+        discard_verdict(&mut s, Pending::New);
+        handle_consent(&mut s, Consent::DiscardAndProceed);
+        s.reset();
+        assert_eq!(s.document, "");
+        assert!(!s.dirty);
+        assert_eq!(s.file_name, None);
+        assert_eq!(s.caret, 0);
+        assert_eq!(s.pending, None);
+    }
+
+    /// reset clears the WHOLE view (fix-list C): scroll, goal column, the
+    /// caret memory, and the parked surrogate half. A parked high
+    /// surrogate surviving a New is the one that corrupts the next
+    /// keystroke: "D83D" + New + "a" must type "a", not U+FFFD.
+    #[test]
+    fn reset_clears_the_view_and_the_parked_surrogate() {
+        let mut s = doc("long\nline", 5);
+        s.scroll_y = 120.0;
+        s.goal_x = Some(88.0);
+        s.pending_surrogate = Some(0xD83D);
+        s.reset();
+        assert_eq!(s.scroll_y, 0.0);
+        assert_eq!(s.goal_x, None);
+        assert_eq!(s.pending_surrogate, None);
+        assert_eq!(s.caret_at_last_paint, None);
+        handle_char(&mut s, 'a');
+        assert_eq!(
+            s.document, "a",
+            "the stale surrogate half leaked into the new document"
+        );
+    }
+
+    /// The title shows the FILE name, not the path: once the Save As
+    /// dialog hands back "C:\...\notes.txt", the title bar must read
+    /// "notes.txt - Rusty NotePad" like every other editor, not the path.
+    #[test]
+    fn title_shows_the_file_name_not_the_path() {
+        let mut s = state();
+        s.file_name = Some(r"C:\Users\x\Temp\notes.txt".into());
+        assert_eq!(s.title(), "notes.txt \u{2014} Rusty NotePad");
+        assert_eq!(s.doc_name(), "notes.txt");
+    }
+
+    // ---- file I/O: the floor reads/writes, the app records ---------------
+    //
+    // The app never touches the disk. The floor reads the file and hands
+    // the text to handle_open_done; it writes and reports success through
+    // handle_save_done, or classifies the failure into an Incident which
+    // describe() words.
+
+    /// A file was read: it becomes the document, named and clean, caret
+    /// at the start, selection gone, goal column forgotten.
+    #[test]
+    fn open_done_installs_the_text_clean_and_named() {
+        let mut s = doc("old", 2);
+        s.dirty = true;
+        s.anchor = 0;
+        s.goal_x = Some(40.0);
+        let effect = handle_open_done(&mut s, "new text".into(), r"C:\notes\a.txt".into());
+        assert_eq!(effect, Effect::Changed);
+        assert_eq!(s.document, "new text");
+        assert_eq!(s.file_name.as_deref(), Some(r"C:\notes\a.txt"));
+        assert!(!s.dirty);
+        assert_eq!((s.caret, s.anchor), (0, 0));
+        assert_eq!(s.goal_x, None);
+    }
+
+    /// A failed open leaves the document EXACTLY as it was - the user's
+    /// unsaved work is not destroyed by a file that would not read.
+    #[test]
+    fn open_failed_keeps_the_document() {
+        let mut s = doc("keep me", 3);
+        s.dirty = true;
+        let effect = handle_open_failed(
+            &mut s,
+            &Incident::OpenFailed {
+                path: r"C:\notes\missing.txt".into(),
+                kind: std::io::ErrorKind::NotFound,
+            },
+        );
+        assert_eq!(s.document, "keep me");
+        assert!(s.dirty);
+        assert!(matches!(effect, Effect::Report(_)), "got {effect:?}");
+    }
+
+    /// A save succeeded: the document is clean under that name.
+    #[test]
+    fn save_done_clears_the_dirty_flag_and_names_the_file() {
+        let mut s = doc("typed", 5);
+        s.dirty = true;
+        assert_eq!(
+            handle_save_done(&mut s, r"C:\notes\b.txt".into()),
+            Effect::Changed
+        );
+        assert!(!s.dirty);
+        assert_eq!(s.file_name.as_deref(), Some(r"C:\notes\b.txt"));
+    }
+
+    /// A failed save keeps the document dirty: do not pretend it was
+    /// written. The next Exit still asks.
+    #[test]
+    fn save_failed_keeps_the_document_dirty() {
+        let mut s = doc("typed", 5);
+        s.dirty = true;
+        let effect = handle_save_failed(
+            &mut s,
+            &Incident::SaveFailed {
+                path: r"C:\notes\ro.txt".into(),
+                kind: std::io::ErrorKind::PermissionDenied,
+            },
+        );
+        assert!(s.dirty, "a failed save must not look like it worked");
+        let Effect::Report(e) = effect else {
+            panic!("not a report")
+        };
+        assert_eq!(e.title, "Save");
+        assert!(matches!(
+            discard_verdict(&mut s, Pending::Close),
+            Verdict::Ask(_)
+        ));
+    }
+
+    /// The path a save uses: the document's own file, or None when it has
+    /// never been saved (the floor then needs a Save As dialog).
+    #[test]
+    fn save_target_is_the_file_or_none_for_untitled() {
+        let mut s = state();
+        assert_eq!(s.save_target(), None);
+        s.file_name = Some(r"C:\notes\c.txt".into());
+        assert_eq!(s.save_target(), Some(r"C:\notes\c.txt".to_owned()));
+    }
+}

@@ -18,7 +18,7 @@
 # failure for a human, never asserted on alone.
 #
 # Menu ids are not magic numbers here: they mirror app::Command::id(), and a
-# unit test in app.rs (`smoke_ids_match_command_ids`) holds the two in step.
+# unit test in app/command.rs (`smoke_ids_match_command_ids`) holds the two in step.
 #
 # Requires: Windows PowerShell 5.1 or pwsh, a visible desktop session.
 # ---------------------------------------------------------------------------
@@ -60,7 +60,7 @@ public class S {
 
 # ---- command ids: a mirror of app::Command::id() --------------------------
 # Held in step with the Command enum by `smoke_ids_match_command_ids` in
-# app.rs. A new command needs a line here and there.
+# app/command.rs. A new command needs a line here and there.
 $Ids = @{
   FileNew = 100; FileOpen = 101; FileSave = 102; Exit = 103
   Cut = 200; Copy = 201; Paste = 202; SelectAll = 203; PasteClean = 204
@@ -86,7 +86,7 @@ function Px($h, $dips) { return [int][Math]::Round($dips * (Scale $h)) }
 # than assumed. Returns @{ X; Y; W; H }, or $null if the frame is blank.
 # The palette the app SHOULD paint, read from the same registry key the
 # app reads (win/theme.rs), so the harness is honest on a dark desktop. The
-# values are the app's own LIGHT / DARK constants (app.rs); if either
+# values are the app's own LIGHT / DARK constants (app/theme.rs); if either
 # changes, this table must too. High Contrast is not modelled: the harness
 # asserts against the light/dark palettes only.
 $script:Palette = @{ Paper = @(255, 255, 255); Ink = @(0, 0, 0); Selection = @(153, 194, 237) }
