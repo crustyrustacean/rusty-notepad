@@ -3,6 +3,7 @@
 #![allow(unsafe_code)]
 
 pub mod app;
+pub mod theme;
 pub mod win;
 
 pub use app::{App, Failure, Result, fail, run, secs, wait_for};
