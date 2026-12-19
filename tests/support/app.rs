@@ -304,10 +304,18 @@ impl App {
                 win::dialogs(pid).first().map(|_| false)
             },
         )?;
-        if let Some(&d) = win::dialogs(pid).first() {
-            win::press(d, IDNO.0 as u32)?;
+        if !win::dialogs(pid).is_empty() {
+            self.answer_unsaved(IDNO.0 as u32)?;
         }
         self.wait_exit("the app to exit")
+    }
+
+    /// The unsaved-changes question, answered: wait for the box, press
+    /// `id` (IDYES / IDNO / IDCANCEL), wait for it to be gone. Every
+    /// scenario that ends dirty goes through here.
+    pub fn answer_unsaved(&self, id: u32) -> Result<()> {
+        let d = self.expect_dialog("the unsaved-changes question")?;
+        win::press(d, id)
     }
 }
 

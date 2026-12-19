@@ -162,8 +162,7 @@ fn unsaved_on_close() {
 
         // No: discards, and the window closes cleanly.
         app.post_close();
-        let d = app.expect_dialog("the unsaved-changes question")?;
-        win::press(d, IDNO.0 as u32)?;
+        app.answer_unsaved(IDNO.0 as u32)?;
         app.wait_exit("the app to exit after No")?;
         check!(
             "the exit is clean",
