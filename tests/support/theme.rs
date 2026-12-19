@@ -115,6 +115,9 @@ impl Drop for AppModeGuard {
     fn drop(&mut self) {
         if let Some(light) = self.original {
             let _ = set_app_mode_light(light);
+            // Announce it, or every app left running - the user's own
+            // scratchpad, say - keeps painting the scenario's mode.
+            broadcast_change();
         }
     }
 }

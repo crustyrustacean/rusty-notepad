@@ -109,10 +109,13 @@ fn harness_capture_is_the_client_area() {
             cr.bottom - cr.top
         );
         let paper = bmp.rgb(bmp.w / 2, bmp.h / 2);
-        let dark = paper.0 < 128;
+        // EXACTLY the two papers the app's palettes define (app/theme.rs).
+        // "Anything dark" passed on a LOCKED desktop, whose captures are
+        // black - rule 12. A capture that is neither palette is not a
+        // capture of this app.
         check!(
-            "the paper is a palette colour, dark or light",
-            dark || paper == (255, 255, 255),
+            "the paper is a palette colour",
+            paper == (255, 255, 255) || paper == (32, 32, 32),
             "got {paper:?}"
         );
         // Type, and find the ink: it must be near the top-left margin and
@@ -407,4 +410,55 @@ fn click_places_caret() {
         app.discard_and_close()?;
         Ok(())
     });
+}
+
+/// The palette follows the system setting, live, while the app runs -
+/// and the chrome follows the palette. Flips the registry the way
+/// Settings does, announces it the way Windows does, and reads back
+/// what the app CONTROLS: the paper it paints, and the dark-mode
+/// attribute it sends DWM. Rule 12: if the paper never changes, look
+/// at the desktop before the code.
+#[test]
+#[ignore]
+fn theme_follows_system() {
+    support::run("theme follows system", theme_follows_system_scenario);
+}
+
+fn theme_follows_system_scenario() -> support::Result<()> {
+    let _guard = support::theme::AppModeGuard::capture();
+    // The scenario cannot run without a value to flip and restore.
+    let Some(original_light) = _guard.original() else {
+        eprintln!("SKIP: AppsUseLightTheme is not set");
+        return Ok(());
+    };
+    let app = App::launch(&[])?;
+    let want_dark = !original_light;
+    let paper_before = app.paper()?;
+    let chrome_before = app.chrome_dark();
+    check!(
+        "the app starts in the system's mode",
+        chrome_before == Some(want_dark),
+        "registry says light={original_light}, chrome_dark={chrome_before:?}"
+    );
+
+    support::theme::set_app_mode_light(!original_light)?;
+    support::theme::broadcast_change();
+
+    let (paper, chrome) = wait_for("the palette to flip", secs(5), || {
+        let paper = app.paper().ok()?;
+        let chrome = app.chrome_dark()?;
+        (chrome == !want_dark && paper != paper_before).then_some((paper, chrome))
+    })?;
+    check!(
+        "the paper is the other palette's",
+        paper != paper_before,
+        "before {paper_before:?}, after {paper:?}"
+    );
+    check!(
+        "the chrome followed the palette",
+        chrome == !want_dark,
+        "wanted {}, got {chrome}",
+        !want_dark
+    );
+    Ok(())
 }

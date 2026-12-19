@@ -296,9 +296,13 @@ impl Bitmap {
     }
 
     /// Write a 24-bit BMP by hand - no image crate in the harness. For a
-    /// human, after a failure. Earned its keep the day the capture itself
+    /// human, after a failure. Kept though no scenario calls it: it is
+    /// the instrument for rule 12 (a capture that looks wrong is looked
+    /// at, not debugged), and `#[allow]` on a diagnostic is cheaper than
+    /// re-deriving it under pressure. Earned its keep the day the capture itself
     /// turned out to be a white/black mask: no histogram answers "what
     /// IS this"; a picture does.
+    #[allow(dead_code)] // rule 12's instrument; see the doc comment
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         let row = ((self.w * 3 + 3) / 4) * 4;
         let size = 54 + (row * self.h) as u32;
@@ -336,6 +340,7 @@ impl Bitmap {
 /// through the compositor, so it needs the window on top and unobscured,
 /// and colours may shift by the colour profile - which a probe can
 /// measure. For the day PrintWindow stops rendering D2D content.
+#[allow(dead_code)] // rule 12's cross-check; unused until a capture lies
 pub fn capture_screen(h: HWND) -> super::app::Result<Bitmap> {
     use windows::Win32::Graphics::Gdi::{
         BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap,
