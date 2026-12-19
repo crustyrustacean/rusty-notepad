@@ -408,3 +408,57 @@ fn b_w(app: &App) -> i32 {
     let r = app.client_rect();
     r.right - r.left
 }
+
+/// A click places the caret: a character typed afterwards lands where
+/// the click was - inside the line, not at either end.
+#[test]
+#[ignore]
+fn click_places_caret() {
+    support::run("click places caret", || {
+        set_clipboard_text("")?;
+        let mut app = App::launch(&[])?;
+        let line = "abcdefghij0123456789ABCDEFGHIJ";
+        app.type_text(line);
+        // The text's bounding box, from a capture: where the glyphs are.
+        let bbox = wait_for("the text to be painted", secs(5), || {
+            let b = win::capture(app.hwnd).ok()?;
+            let paper = b.rgb(b.w / 2, b.h / 2);
+            let r = b.ink_bbox(
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: b.w,
+                    bottom: b.h / 2,
+                },
+                paper,
+            )?;
+            (r.right - r.left > 100).then_some(r)
+        })?;
+
+        // Click the horizontal centre of the glyphs, on the line's centre.
+        let cx = (bbox.left + bbox.right) / 2;
+        let cy = (bbox.top + bbox.bottom) / 2;
+        win::click(app.hwnd, cx, cy);
+        app.type_text("|");
+
+        app.command(ids::SELECT_ALL);
+        app.command(ids::COPY);
+        let doc = wait_for("Copy to carry the document", secs(5), || {
+            let t = win::clipboard_text()?;
+            (t.contains('|') && t.len() == line.len() + 1).then_some(t)
+        })?;
+        let at = doc.find('|').unwrap_or(usize::MAX);
+        check!(
+            "the caret landed inside the line",
+            at > 2 && at + 2 < doc.len(),
+            "{doc:?}"
+        );
+        check!(
+            "the rest of the line is intact",
+            doc.replace('|', "") == line,
+            "{doc:?}"
+        );
+        app.discard_and_close()?;
+        Ok(())
+    });
+}
