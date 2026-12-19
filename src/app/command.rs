@@ -72,9 +72,10 @@ impl Command {
     /// The keyboard shortcut as (ASCII key, Ctrl, Shift), if the command has one.
     pub const fn accel(self) -> Option<(char, bool, bool)> {
         match self {
-            // Notepad's own, and every Windows editor's: Ctrl+Shift+S
-            // saves under another name. (Save itself has no accelerator
-            // yet - it is asserted None below.)
+            // Notepad's own, and every Windows editor's: Ctrl+S saves,
+            // Ctrl+Shift+S saves under another name. Same key, the shift
+            // the difference - which is why they are written together.
+            Command::FileSave => Some(('S', true, false)),
             Command::FileSaveAs => Some(('S', true, true)),
             Command::Cut => Some(('X', true, false)),
             Command::Copy => Some(('C', true, false)),
@@ -207,7 +208,7 @@ mod tests {
         assert_eq!(Command::Cut.accel(), Some(('X', true, false)));
         assert_eq!(Command::Copy.accel(), Some(('C', true, false)));
         assert_eq!(Command::SelectAll.accel(), Some(('A', true, false)));
-        assert_eq!(Command::FileSave.accel(), None); // not yet
+        assert_eq!(Command::FileSave.accel(), Some(('S', true, false)));
         assert_eq!(Command::About.accel(), None);
         // Save As has its shortcut: Notepad's own, and the one every
         // Windows editor shares.
@@ -258,6 +259,7 @@ mod tests {
     #[test]
     fn shortcuts_are_the_intended_keys() {
         let intended: &[(Command, (char, bool, bool))] = &[
+            (Command::FileSave, ('S', true, false)),
             (Command::FileSaveAs, ('S', true, true)),
             (Command::Cut, ('X', true, false)),
             (Command::Copy, ('C', true, false)),
