@@ -312,8 +312,6 @@ fn paste_clean() {
 #[ignore]
 fn selection_highlight() {
     support::run("selection highlight", || {
-        // The clipboard is global and persists across scenarios: start from
-        // empty, so a stale Copy from an earlier run cannot satisfy a wait.
         let mut app = App::launch(&[])?;
         let scale = win::dpi(app.hwnd) as f32 / 96.0;
         app.type_text("the quick brown fox jumps over the lazy dog");
@@ -336,13 +334,12 @@ fn selection_highlight() {
             (n > 500).then_some(n)
         })?;
 
+        // The selection is whatever Copy carries - and it must be a
+        // strict prefix of the line, which is the predicate; the wait
+        // ends only when it is, and the value is worth printing.
         let line = "the quick brown fox jumps over the lazy dog";
         let sel = app.copy_selection(|t| line.starts_with(t) && t.len() < line.len())?;
-        check!(
-            "the selection is a prefix of the line",
-            !sel.is_empty(),
-            "{sel:?}"
-        );
+        check!("the drag selected something", !sel.is_empty(), "{sel:?}");
         app.discard_and_close()?;
         Ok(())
     });
