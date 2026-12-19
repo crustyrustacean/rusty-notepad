@@ -8,16 +8,14 @@
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::CoInitializeEx;
-use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID,
     GetWindowThreadProcessId, IDCANCEL, IDNO, IDOK, IDYES, IsWindow, IsWindowVisible, PostMessageW,
-    SendMessageW, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH,
+    SendMessageW, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
 };
-use windows::core::PCWSTR;
 
 /// Once per process, before any window call: per-monitor-v2, the same as
 /// the app. Without it every rect is virtualized to 96 DPI and every
@@ -35,11 +33,6 @@ pub fn init() {
     });
 }
 
-pub fn this_pid() -> u32 {
-    // SAFETY: no preconditions.
-    unsafe { GetCurrentProcessId() }
-}
-
 pub fn pid_of(h: HWND) -> u32 {
     // SAFETY: `h` is a live HWND the caller holds.
     unsafe {
@@ -47,11 +40,6 @@ pub fn pid_of(h: HWND) -> u32 {
         GetWindowThreadProcessId(h, Some(&mut p));
         p
     }
-}
-
-pub fn is_window(h: HWND) -> bool {
-    // SAFETY: invalid handles return FALSE; that is the question.
-    unsafe { IsWindow(Some(h)).as_bool() }
 }
 
 pub fn text(h: HWND) -> String {
@@ -97,6 +85,7 @@ pub fn height(r: RECT) -> i32 {
     r.bottom - r.top
 }
 
+#[allow(dead_code)] // the next scenarios assert geometry at the scaled margin
 pub fn dpi(h: HWND) -> u32 {
     // SAFETY: any HWND; 96 if invalid.
     unsafe { GetDpiForWindow(h) }
@@ -123,7 +112,9 @@ pub fn windows_of(pid: u32) -> Vec<HWND> {
             // SAFETY: `l` is the `&mut (u32, Vec)` the caller pinned for
             // the duration of `EnumWindows`.
             let (pid, found) = unsafe { &mut *(l.0 as *mut (u32, Vec<HWND>)) };
-            if pid_of(h) == *pid && unsafe { IsWindowVisible(h) }.as_bool() && !text(h).is_empty() {
+            // SAFETY: `h` is a live top-level HWND during the enumeration.
+            let visible = unsafe { IsWindowVisible(h) }.as_bool();
+            if pid_of(h) == *pid && visible && !text(h).is_empty() {
                 found.push(h);
             }
             true.into()
@@ -164,17 +155,30 @@ pub fn child_text(h: HWND, id: i32) -> Option<String> {
     }
 }
 
-/// A window of class `class` titled exactly `title`, any process - the
-/// common file dialogs, which our process owns but the shell titles.
-pub fn find_titled(class: &str, title: &str) -> Option<HWND> {
-    let c: Vec<u16> = class.encode_utf16().chain(Some(0)).collect();
-    let t: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
-    // SAFETY: null-terminated strings; returns null on no match.
+/// The first child of `h` with control id `id`, as a handle.
+pub fn child_by_id(h: HWND, id: i32) -> Option<HWND> {
+    let mut state = (id, None::<HWND>);
+    // SAFETY: `lparam` is the `&mut (i32, Option<HWND>)` the caller
+    // pinned; the callback reads a window property only.
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
-        let h = FindWindowW(PCWSTR(c.as_ptr()), PCWSTR(t.as_ptr())).ok()?;
-        (!h.is_invalid()).then_some(h)
+        let _ = EnumChildWindows(
+            Some(h),
+            Some(cb_by_id),
+            LPARAM(&mut state as *mut _ as isize),
+        );
     }
+    state.1
+}
+
+unsafe extern "system" fn cb_by_id(c: HWND, l: LPARAM) -> windows::core::BOOL {
+    // SAFETY: `l` is the `&mut (i32, Option<HWND>)` the caller pinned.
+    let (want, found) = unsafe { &mut *(l.0 as *mut (i32, Option<HWND>)) };
+    // SAFETY: `c` is a live child HWND.
+    if unsafe { GetDlgCtrlID(c) } == *want {
+        *found = Some(c);
+        return false.into();
+    }
+    true.into()
 }
 
 /// Type text as `WM_CHAR` per UTF-16 unit - the path the app's `WM_CHAR`
@@ -255,40 +259,6 @@ impl Bitmap {
             }
         }
         b
-    }
-
-    /// Write a 24-bit BMP by hand - no image crate in the harness. For a
-    /// human, after a failure.
-    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let row = ((self.w * 3 + 3) / 4) * 4;
-        let size = 54 + (row * self.h) as u32;
-        let mut f = Vec::with_capacity(size as usize);
-        f.extend_from_slice(b"BM");
-        f.extend_from_slice(&size.to_le_bytes());
-        f.extend_from_slice(&[0; 4]);
-        f.extend_from_slice(&54u32.to_le_bytes());
-        f.extend_from_slice(&40u32.to_le_bytes());
-        f.extend_from_slice(&self.w.to_le_bytes());
-        f.extend_from_slice(&(-self.h).to_le_bytes());
-        f.extend_from_slice(&1u16.to_le_bytes());
-        f.extend_from_slice(&24u16.to_le_bytes());
-        f.extend_from_slice(&0u32.to_le_bytes());
-        f.extend_from_slice(&((row * self.h) as u32).to_le_bytes());
-        f.extend_from_slice(&2835u32.to_le_bytes());
-        f.extend_from_slice(&2835u32.to_le_bytes());
-        f.extend_from_slice(&0u32.to_le_bytes());
-        f.extend_from_slice(&0u32.to_le_bytes());
-        for y in 0..self.h {
-            for x in 0..self.w {
-                let i = ((y * self.w + x) * 4) as usize;
-                f.push(self.px[i]);
-                f.push(self.px[i + 1]);
-                f.push(self.px[i + 2]);
-            }
-            let pad = (row - self.w * 3) as usize;
-            f.extend(std::iter::repeat_n(0u8, pad));
-        }
-        std::fs::write(path, f)
     }
 }
 
@@ -394,6 +364,58 @@ pub fn dialog_buttons(h: HWND) -> Vec<(u32, String)> {
         .into_iter()
         .filter_map(|id| child_text(h, id.0).map(|t| (id.0 as u32, t)))
         .collect()
+}
+
+/// The file-name Edit of an open file dialog. `[PAIN] #54`: the
+/// documented id is 0x480 ("edt1") and that is what the old-style
+/// dialog uses, but the Explorer-style dialog Windows has shown since 7
+/// gives it id 0x3E9 (1001) - the ComboBox's inner Edit. Found by
+/// enumerating: id=0x03e9 class=Edit, first in the walk.
+/// `[PAIN] #46`: wait for IT, not for the dialog - the dialog window
+/// exists before its controls are created, and a WM_SETTEXT to a
+/// half-built dialog is lost.
+pub fn file_dialog_edit(pid: u32) -> Option<HWND> {
+    dialogs(pid).into_iter().find_map(|d| child_by_id(d, 0x3E9))
+}
+
+/// Name a file in an open file dialog and press OK. Waits for the
+/// dialog to be gone - [PAIN] #46 - so on return the app has the path.
+pub fn file_dialog_answer(h: HWND, edit: HWND, name: &str) -> super::app::Result<()> {
+    let w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `edit` came from `file_dialog_edit`, an enumerated child
+    // of a dialog of our pid; `w` is null-terminated and outlives the call.
+    unsafe {
+        let _ = SendMessageW(
+            edit,
+            WM_SETTEXT,
+            Some(WPARAM(0)),
+            Some(LPARAM(w.as_ptr() as isize)),
+        );
+    }
+    press(h, IDOK.0 as u32)
+}
+
+/// Debugging aid, for the day a control id is wrong: every descendant
+/// of `h` with its id, class and text, on stderr. How [PAIN] #54 was
+/// found.
+#[allow(dead_code)] // debugging aid; see the doc comment
+pub fn dump_children(h: HWND) {
+    // SAFETY: reads window properties only.
+    unsafe {
+        let _ = EnumChildWindows(Some(h), Some(cb_dump), LPARAM(0));
+    }
+}
+
+#[allow(dead_code)]
+unsafe extern "system" fn cb_dump(c: HWND, _l: LPARAM) -> windows::core::BOOL {
+    // SAFETY: reads window properties of a live HWND.
+    unsafe {
+        let id = GetDlgCtrlID(c);
+        let class = class_name(c);
+        let text = text(c);
+        eprintln!("PROBE   id={id:#06x} class={class:?} text={text:?}");
+        true.into()
+    }
 }
 
 /// True once `h` is no longer a window.

@@ -5,7 +5,7 @@
 pub mod app;
 pub mod win;
 
-pub use app::{App, Result, fail, run, secs, wait_for};
+pub use app::{App, Failure, Result, fail, run, secs, wait_for};
 
 #[macro_use]
 mod macros;

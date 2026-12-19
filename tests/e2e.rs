@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDNO};
 
 /// Command ids, mirroring `app::Command::id()`. One place; the app's
 /// `menu_ids_match_command_ids` test is the other half of this contract.
+#[allow(dead_code)] // a contract table: rows are used as scenarios land
 mod ids {
     pub const FILE_NEW: u32 = 100;
     pub const FILE_OPEN: u32 = 101;
@@ -172,6 +173,69 @@ fn unsaved_on_close() {
             "{:?}",
             app.exit_code()
         );
+        Ok(())
+    });
+}
+
+/// Save through the real GetSaveFileNameW: the file-name Edit, OK, the
+/// file on disk, the dirty flag gone. Then Open reads it back.
+#[test]
+#[ignore]
+fn save_and_open() {
+    support::run("save and open", || {
+        let path = std::env::temp_dir().join("rusty-e2e-save.txt");
+        let _ = std::fs::remove_file(&path);
+        let name = path
+            .to_str()
+            .ok_or_else(|| support::Failure("temp path is not UTF-8".into()))?;
+
+        let mut app = App::launch(&[])?;
+        app.type_text("saved by the harness");
+        wait_for("the title to go dirty", secs(5), || {
+            app.title().contains('*').then_some(())
+        })?;
+
+        app.command(ids::FILE_SAVE); // FileSave
+        let (dialog, edit) = app.expect_file_dialog("the Save As dialog")?;
+        win::file_dialog_answer(dialog, edit, name)?;
+        wait_for("the file to be written", secs(5), || {
+            std::fs::read_to_string(&path).ok()
+        })?;
+        wait_for("the dirty flag to clear", secs(5), || {
+            (!app.title().contains('*')).then_some(())
+        })?;
+        check!(
+            "the file holds the text",
+            std::fs::read_to_string(&path)? == "saved by the harness"
+        );
+        check!(
+            "the title names the file",
+            app.title().starts_with("rusty-e2e-save.txt"),
+            "{:?}",
+            app.title()
+        );
+        app.close()?;
+
+        // Open it back into a fresh app.
+        let mut app = App::launch(&[name.as_ref()])?;
+        wait_for("the document to arrive", secs(5), || {
+            let cr = app.client_rect();
+            let bmp = win::capture(app.hwnd).ok()?;
+            let paper = bmp.rgb(bmp.w / 2, bmp.h / 2);
+            let n = bmp.count_ink(
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: bmp.w,
+                    bottom: cr.bottom / 2,
+                },
+                paper,
+            );
+            (n > 20).then_some(n)
+        })?;
+        check!("the opened file is not dirty", !app.title().contains('*'));
+        let _ = std::fs::remove_file(&path);
+        app.close()?;
         Ok(())
     });
 }

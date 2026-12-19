@@ -22,6 +22,13 @@ impl std::fmt::Display for Failure {
 }
 impl std::error::Error for Failure {}
 
+/// Filesystem failures in a scenario read as what they are.
+impl From<std::io::Error> for Failure {
+    fn from(e: std::io::Error) -> Self {
+        Failure(e.to_string())
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Failure>;
 
 pub fn fail<T>(what: impl Into<String>) -> Result<T> {
@@ -162,10 +169,6 @@ impl App {
         self.child.try_wait().ok().flatten().is_none()
     }
 
-    pub fn exited(&mut self) -> bool {
-        !self.alive()
-    }
-
     /// The process's exit code, once it has exited.
     pub fn exit_code(&mut self) -> Option<i32> {
         self.child
@@ -185,6 +188,17 @@ impl App {
     pub fn expect_dialog(&self, what: &str) -> Result<HWND> {
         let pid = self.pid;
         wait_for(what, secs(5), || win::dialogs(pid).into_iter().next())
+    }
+
+    /// The file-name Edit of a file dialog our process owns, once it
+    /// is up - and the dialog it belongs to.
+    pub fn expect_file_dialog(&self, what: &str) -> Result<(HWND, HWND)> {
+        let pid = self.pid;
+        wait_for(what, secs(5), || {
+            let edit = win::file_dialog_edit(pid)?;
+            let dialog = win::dialogs(pid).into_iter().next()?;
+            Some((dialog, edit))
+        })
     }
 
     /// Wait for the process to exit; `what` names the expectation.
