@@ -101,6 +101,30 @@ impl Drop for App {
     }
 }
 
+/// A second instance: a `Child` that cannot outlive the scenario. See
+/// `App::second_instance`.
+pub struct Second(pub std::process::Child);
+
+impl Second {
+    pub fn id(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// Has it exited? (Reaps it if so.)
+    pub fn exited(&mut self) -> bool {
+        self.0.try_wait().ok().flatten().is_some()
+    }
+}
+
+impl Drop for Second {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
 impl App {
     /// Launch with `args`, wait until the window has PAINTED FROM STATE,
     /// and hand back the handle. "Painted from state" is the title: the
@@ -136,6 +160,21 @@ impl App {
         })?;
         app.wait_ready()?;
         Ok(app)
+    }
+
+    /// A second instance of the running `app`, with `args`. NOT waited
+    /// for: a second instance is expected to make no window and exit,
+    /// which is the scenario's assertion, not the launch's. Returned as
+    /// a `Second`, whose `Drop` kills - so a scenario that fails on the
+    /// way cannot leave an app running. (It did: a bare `Child` outlived
+    /// a failed run, inherited the test's pipes, and `cargo test` hung
+    /// on the pipe until the stray was killed by hand.)
+    pub fn second_instance(&self, args: &[&std::ffi::OsStr]) -> Result<Second> {
+        let mut cmd = Command::new(exe());
+        cmd.args(args);
+        cmd.spawn()
+            .map_err(|e| Failure(format!("launching the second instance: {e}")))
+            .map(Second)
     }
 
     /// The first paint from state: the title carries the em dash the

@@ -562,3 +562,88 @@ fn status_bar() {
         Ok(())
     });
 }
+
+/// One app, one window. A second launch hands its path to the first and
+/// exits without making a window; the first opens it. A second launch
+/// with no path just exits. And the handoff is gated like any Open: a
+/// dirty document is asked about, not discarded.
+#[test]
+#[ignore]
+fn single_instance() {
+    support::run("single instance", || {
+        let dir = std::env::temp_dir().join("rusty-e2e-single");
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("handoff.txt");
+        let path2 = dir.join("handoff2.txt");
+        std::fs::write(&path, "handed off")?;
+        std::fs::write(&path2, "second file")?;
+        let a = path.as_os_str();
+        let b = path2.as_os_str();
+
+        // 1. The launch path: a FIRST launched with a file opens it.
+        let mut first = App::launch(&[a])?;
+        check!(
+            "a first launch with a path opens it",
+            first.title() == format!("handoff.txt {DASH} Rusty NotePad"),
+            "got {:?}",
+            first.title()
+        );
+
+        // 2. A SECOND with a path: exits at once, makes no window; the
+        //    first opens it.
+        let mut second = first.second_instance(&[b])?;
+        wait_for("a second launch with a path to exit", secs(10), || {
+            second.exited().then_some(())
+        })?;
+        check!(
+            "the second launch made no window",
+            win::find_by_class(second.id(), support::app::CLASS).is_none(),
+            "a window was made"
+        );
+        wait_for("the first to open the handed-off file", secs(5), || {
+            (first.title() == format!("handoff2.txt {DASH} Rusty NotePad")).then_some(())
+        })?;
+        let doc = first.copy_all()?;
+        check!(
+            "the document is the handed-off file's text",
+            doc == "second file",
+            "got {doc:?}"
+        );
+
+        // 3. A SECOND with no path: exits, changes nothing.
+        let mut third = first.second_instance(&[])?;
+        wait_for("a second launch with no path to exit", secs(10), || {
+            third.exited().then_some(())
+        })?;
+        check!(
+            "and it leaves the first's document alone",
+            first.title() == format!("handoff2.txt {DASH} Rusty NotePad"),
+            "got {:?}",
+            first.title()
+        );
+
+        // 4. The gate: a DIRTY first, handed a path, is asked - not
+        //    discarded. Cancel keeps the dirty document; "No" would
+        //    DISCARD it, which is why Cancel is the answer here.
+        first.type_text(" dirty");
+        first.wait_dirty()?;
+        std::fs::write(&path, "should not appear")?;
+        let mut fourth = first.second_instance(&[a])?;
+        let dialog = first.expect_dialog("a dirty first to be asked before the handoff opens")?;
+        check!(
+            "the question is the unsaved-changes one",
+            win::child_text(dialog, 0xFFFF).is_some_and(|t| t.contains("Save changes")),
+            "got {:?}",
+            win::child_text(dialog, 0xFFFF)
+        );
+        first.answer_unsaved(IDCANCEL.0 as u32)?;
+        first.wait_dirty()?;
+        wait_for("the fourth launch to exit too", secs(10), || {
+            fourth.exited().then_some(())
+        })?;
+
+        first.discard_and_close()?;
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    });
+}
