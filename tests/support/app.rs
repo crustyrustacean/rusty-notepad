@@ -101,6 +101,37 @@ impl Drop for App {
     }
 }
 
+/// A scratch directory under %TEMP%, unique per scenario, removed on
+/// the way out - however the scenario ends. Files a scenario writes are
+/// the app's to open and the harness's to inspect; nothing here is
+/// meant to survive the run, and a failed run must not leave it.
+pub struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    /// Make `%TEMP%\rusty-e2e-<name>-<pid>/`. The pid keeps two
+    /// harness runs - or a stale directory from a crash - from sharing
+    /// a path.
+    pub fn new(name: &str) -> Result<Self> {
+        let dir = std::env::temp_dir().join(format!("rusty-e2e-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| Failure(format!("creating {}: {e}", dir.display())))?;
+        Ok(Self(dir))
+    }
+
+    /// A path inside the scratch directory. The file is not made; the
+    /// scenario writes it (or the app does).
+    pub fn path(&self, name: &str) -> std::path::PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A second instance: a `Child` that cannot outlive the scenario. See
 /// `App::second_instance`.
 pub struct Second(pub std::process::Child);

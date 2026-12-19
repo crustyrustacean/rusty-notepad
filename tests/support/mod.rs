@@ -6,7 +6,7 @@ pub mod app;
 pub mod theme;
 pub mod win;
 
-pub use app::{App, Failure, Result, fail, run, secs, wait_for};
+pub use app::{App, Failure, Result, Scratch, fail, run, secs, wait_for};
 
 #[macro_use]
 mod macros;

@@ -185,8 +185,8 @@ fn unsaved_on_close() {
 #[ignore]
 fn save_and_open() {
     support::run("save and open", || {
-        let path = std::env::temp_dir().join("rusty-e2e-save.txt");
-        let _ = std::fs::remove_file(&path);
+        let scratch = support::Scratch::new("save")?;
+        let path = scratch.path("rusty-e2e-save.txt");
         let name = path
             .to_str()
             .ok_or_else(|| support::Failure("temp path is not UTF-8".into()))?;
@@ -232,7 +232,6 @@ fn save_and_open() {
             (n > 20).then_some(n)
         })?;
         check!("the opened file is not dirty", !app.title().contains('*'));
-        let _ = std::fs::remove_file(&path);
         app.close()?;
         Ok(())
     });
@@ -547,10 +546,9 @@ fn status_bar() {
 #[ignore]
 fn single_instance() {
     support::run("single instance", || {
-        let dir = std::env::temp_dir().join("rusty-e2e-single");
-        std::fs::create_dir_all(&dir)?;
-        let path = dir.join("handoff.txt");
-        let path2 = dir.join("handoff2.txt");
+        let scratch = support::Scratch::new("single")?;
+        let path = scratch.path("handoff.txt");
+        let path2 = scratch.path("handoff2.txt");
         std::fs::write(&path, "handed off")?;
         std::fs::write(&path2, "second file")?;
         let a = path.as_os_str();
@@ -619,7 +617,6 @@ fn single_instance() {
         })?;
 
         first.discard_and_close()?;
-        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     });
 }
