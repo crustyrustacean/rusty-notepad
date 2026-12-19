@@ -5,6 +5,51 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
+## [0.9.0] - 2026-12-18
+
+The harness release. The PowerShell smoke harness is gone; in its place
+a Rust e2e suite that drives the real window as a `cargo test` - every
+scenario red-tested against a sabotaged app, and measured N-of-N under
+load rather than "it passed a few times". `app.rs` was split into
+modules along the way (by a contributor - the first outside change).
+
+### Changed
+
+- **The e2e harness replaces `tools/smoke.ps1`** (`985e00b` .. `7470cc5`,
+  21 commits). `tests/e2e.rs` + `tests/support/`: one `App` per
+  scenario, one primitive - `wait_for(what, timeout, predicate)` - and a
+  failure that names what it was waiting for. 11 scenarios cover the 15
+  the PowerShell harness had: typing and the caret, drag selection,
+  the clipboard and Paste Clean, Save/Open through the real
+  `GetSaveFileNameW`, the unsaved-changes triad, the theme following
+  the registry live, the status strip and its panes, and single
+  instance with its dirty-gated `WM_COPYDATA` handoff. Each was written
+  red-first: the app sabotaged once per claim, the failure read by
+  name, the app restored byte-identical.
+- **The gate's step 5 is `cargo test --test e2e -- --ignored`**
+  (`-SkipE2E` for the fast path). Red-tested as a switch: a sabotaged
+  app fails the push at `GATE FAILED at: e2e harness (the real window)`.
+- **`app.rs` (3,250 lines) is `app/` with nine modules**
+  (`3afb8cf` .. `50a8a27`, Mark Dowd). One module per concern - `theme`,
+  `command`, `notice`, `consent`, `clean`, `edit`, `view` - with private
+  modules re-exported from `app/mod.rs`, so not one `use` line in
+  `win/` changed. `#![forbid(unsafe_code)]` on `mod.rs` still scopes to
+  every descendant - verified by breaking it.
+
+### Fixed
+
+- **The harness raced the window's first sizing** (`50a8a27`,
+  `[PAIN] #51`). `Wait-Ready` returned on a non-zero handle, which is
+  when `CreateWindowExW` returns - before the first `WM_SIZE`. A Windows
+  update turned a race always won into one lost 2 in 3. (Superseded by
+  the e2e harness, whose `launch` waits for the first paint *from
+  state*.)
+
+### Removed
+
+- `tools/smoke.ps1` (1,000 lines, 23 P/Invokes, ~40 calibrated sleeps).
+  Its lessons are numbered rules in `.plans/rust-harness/plan.md`.
+
 ## [0.8.0] - 2026-12-17
 
 The icon release. Rusty NotePad has a face - and the repo learned how
