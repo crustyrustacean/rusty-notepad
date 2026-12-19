@@ -407,16 +407,54 @@ pub fn secs(n: u64) -> Duration {
 /// is run.)
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// How many times each scenario runs. `RUSTY_REPEAT=10` - the plan's
+/// rule 4: a timing-shaped claim is "N of N under load, written down",
+/// never "it passed three times". Unset is 1. Read once, at startup.
+pub fn repeat() -> usize {
+    std::env::var("RUSTY_REPEAT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(1)
+}
+
 /// Run one scenario and turn a `Failure` into the test's panic - so the
 /// gate sees a normal failed test, with the diagnosis as its message.
+///
+/// With `RUSTY_REPEAT=N`, runs it N times and reports every pass and
+/// every failure, by attempt. The loop is INSIDE the serial lock: a
+/// repeated scenario must not interleave with another's single-instance
+/// state, any more than a single run would. The first failure panics -
+/// with the attempt number in its message - because one flake in N is
+/// the finding, and the point of repeating is to see it.
 pub fn run(name: &str, f: fn() -> Result<()>) {
+    let n = repeat();
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    eprint!("  {name}: ");
-    match f() {
-        Ok(()) => eprintln!("ok"),
-        Err(e) => {
-            eprintln!("FAIL  {e}");
-            panic!("{name}: {e}");
+    if n == 1 {
+        eprint!("  {name}: ");
+        match f() {
+            Ok(()) => eprintln!("ok"),
+            Err(e) => {
+                eprintln!("FAIL  {e}");
+                panic!("{name}: {e}");
+            }
+        }
+        return;
+    }
+    eprintln!("  {name}: x{n}");
+    let mut passes = 0usize;
+    for attempt in 1..=n {
+        eprint!("    #{attempt}: ");
+        match f() {
+            Ok(()) => {
+                eprintln!("ok");
+                passes += 1;
+            }
+            Err(e) => {
+                eprintln!("FAIL  {e}");
+                panic!("{name}: attempt {attempt}/{n}: {e} ({passes} passed before it)");
+            }
         }
     }
+    eprintln!("    {passes}/{n}");
 }
