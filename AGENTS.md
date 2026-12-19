@@ -32,6 +32,21 @@ comment" is how a stale comment ships.
 
 ### 1. Do it
 
+- **Go slow. Small edits, small iterations.** One edit, then one
+  check - never a batch of patches. When an edit does not apply,
+  **look at the file** (`repr` of the line, `git ls-files --eol`)
+  instead of guessing at the text again: a miss is information,
+  not noise. The rule was learned the hard way - a dozen iterations
+  on three one-line edits, each a guess at text that `cargo fmt` had
+  re-wrapped and CRLF had re-terminated in between.
+- **Before any new feature, review the e2e harness** -
+  `tests/e2e.rs` and `tests/support/` - and add scenarios as
+  necessary, **before** writing the feature. Ask: which existing
+  scenario is closest, which `App` helpers does it use, and what
+  would a user *see* that proves this feature? The harness is the
+  only thing that looks at the real window; a feature with no
+  scenario is a feature nobody has seen. (0.11.0 shipped a menu row
+  no scenario ever read.)
 - **Branch off `trunk`**, one branch per change, named for the change
   (`save-as`, not `feature/save-as-2`). Trunk is released, never
   landed on directly: a half-finished change there is a half-finished
@@ -40,7 +55,9 @@ comment" is how a stale comment ships.
   is a hope. Write it, watch it fail **by name** - the failure message
   says what it was waiting for - then make it pass. For a scenario in
   `tests/e2e.rs`, "red" means against the *previous* binary, before the
-  feature exists.
+  feature exists. Anything a user can see gets a scenario; anything
+  pure gets a unit test. The suite is the arbiter at every step - run
+  the narrow test after each edit, the whole suite before each commit.
 - **Prove the green, too.** Sabotage the implementation - route the
   command to the wrong handler, drop the accelerator, skip the rename -
   and confirm the test that owns that claim fails by name. A test that
