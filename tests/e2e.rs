@@ -2,7 +2,7 @@
 //!
 //! `#[ignore]`d by default - it needs a visible, UNLOCKED desktop (a
 //! locked one composites nothing; every pixel check reads black). The
-//! gate runs it: `cargo test --test e2e -- --ignored`. Twelve scenarios,
+//! gate runs it: `cargo test --test e2e -- --ignored`. Thirteen scenarios,
 //! ~9 s. Each `#[test]` is one scenario; each scenario is a sequence of
 //! `check!`s, and every wait names what it is waiting for.
 //!

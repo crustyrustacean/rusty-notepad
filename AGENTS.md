@@ -114,9 +114,9 @@ row / a shortcut" is claimed like this:
   (Not "the table has N entries" - that passes with every entry
   wrong.)
 
-Neither exists yet. Both are on the polish list for the next release,
-and until they land, "the menu carries the row" is a claim nobody has
-checked - say so.
+Both exist: `win::menu_rows` and the scenario `menu_matches_the_data`
+in `tests/e2e.rs`, and `every_shortcut_is_in_the_table_under_its_own_id`
+in `win/menu.rs`. Extend them rather than adding a parallel check.
 
 Anything a posted message cannot reach is stated as untested, in the
 commit and the changelog. The shortcut *firing* on a real keypress is

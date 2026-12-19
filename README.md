@@ -48,8 +48,8 @@ web stack — just Microsoft's [`windows` crate](https://crates.io/crates/window
 and the Win32 API underneath. It currently opens a window, paints itself
 (white paper, black ink), **accepts typed input** (`WM_CHAR` → document
 `String`, with Backspace, Enter, and word-wrapping at the window edge), draws
-a **File menu** (New / Open / Save / Save As / Exit; Ctrl+Shift+S is Save
-As), and **persists to disk** through the real Open / Save As dialogs
+a **File menu** (New / Open / Save / Save As / Exit; Ctrl+S saves, Ctrl+Shift+S
+is Save As), and **persists to disk** through the real Open / Save As dialogs
 (`win/dialog.rs`), with a UTF-8 / BOM / CRLF
 policy in `win/file.rs` and the unsaved-changes triad (Save / Don't save /
 Cancel) on New, Open and Exit. The destination is a real Notepad: caret and click-to-place
@@ -298,13 +298,13 @@ types, posts menu commands and keys, answers message boxes and the real
 `GetSaveFileNameW`, drags selections, reads the clipboard, captures the
 client area pixel by pixel, flips the registry and watches the palette
 follow, and launches second instances to prove the single-instance
-handoff. 11 scenarios, each one **red-tested**: the app was sabotaged
+handoff. 13 scenarios, each one **red-tested**: the app was sabotaged
 once per claim, the scenario failed by name, and the app was restored.
 
 Three things a reader needs to know:
 
 - **It needs a desktop, so it is `#[ignore]`d.** `cargo test` runs the
-  171 windowless tests; the gate runs the e2e suite with
+  179 windowless tests; the gate runs the e2e suite with
   `cargo test --test e2e -- --ignored`. A **locked** desktop composites
   nothing: every pixel check reads black. If a capture looks wrong,
   look at the desktop before the code.
@@ -380,7 +380,7 @@ In the order the need will be felt (✓ = shipped):
    `WM_SETTINGCHANGE`); a status bar (Ln/Col, size, scale); single instance
    with "Open with" from Explorer over `WM_COPYDATA` (`win/instance.rs`);
    owned menu and accelerator handles (`AutoMenu`). The e2e harness
-   (`tests/e2e.rs`) drives the real window: 12 scenarios, pixels included,
+   (`tests/e2e.rs`) drives the real window: 13 scenarios, pixels included,
    each red-tested against a sabotaged app.
    **The gate** (`tools/gate.ps1`): fmt, clippy with `-D warnings`,
    test, release build, the harness - one command, run by

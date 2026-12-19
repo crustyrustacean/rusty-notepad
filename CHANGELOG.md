@@ -5,6 +5,44 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
+## [Unreleased]
+
+The first release through the full loop (`AGENTS.md`): done, gated,
+read back from the real window, polished, soaked. The user-facing
+change is one key; the rest is the harness learning to look at what it
+had been posting past.
+
+### Added
+
+- **Ctrl+S saves** (`09e8ab3`). Save was the one file command without a
+  key; Ctrl+Shift+S stays Save As. The keystroke itself is not
+  harness-testable (the harness posts messages, it does not press keys)
+  and was checked by hand in the soak.
+
+### Changed
+
+- **Command ids follow menu order, so Exit is last** (`cbfc272`). Save As
+  had taken 104 because Exit already had 103, and the File menu read
+  100, 101, 102, 104, 103. Now Save As is 103 and Exit 104. Reading the
+  menu back found Edit in the same shape, long-standing: Paste Clean 204
+  before Select All 203. Select All is now 205. Nothing in the app keys
+  on the numbers; a script that posts `WM_COMMAND` ids (as the retired
+  `smoke.ps1` did) should take them from `Command::id()`.
+- **The harness imports command ids** (`Command::id()`) instead of
+  mirroring them by hand. The mirrored table cited a contract test that
+  did not exist and had About's id wrong since it was written.
+- **The harness reads the menu back** (`menu_matches_the_data`): every
+  top-level menu, every row's id, label, separator and shortcut hint,
+  compared to `app::MENU` - plus the rule the data cannot state about
+  itself, that ids ascend with position. The accelerator table is read
+  back in-crate entry by entry (`CopyAcceleratorTableW`), and every
+  shortcut is pinned to its intended keys as a literal, because the
+  e2e comparison alone passed a sabotage that took Shift off Paste
+  Clean.
+- **`AGENTS.md`**: the loop a change goes around - do it, gate it, test
+  it locally (the agent reads the window back; the human soaks it),
+  polish it, release it - and the rules an agent follows on the way.
+
 ## [0.11.0] - 2026-12-19
 
 The Save As release. A named document can finally be written
