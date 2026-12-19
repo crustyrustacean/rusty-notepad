@@ -9,9 +9,10 @@
 //! The plumbing is `support/`: `app` (one `App` per scenario, and
 //! `wait_for`), `win` (the typed Win32 calls, and `Bitmap`'s pixel
 //! vocabulary), `theme` (the registry, and the guard that restores it).
-//! Every scenario here was written red-first against a sabotaged app;
-//! the plan, with each lesson as a numbered rule, is
-//! `.plans/rust-harness/plan.md`.
+//! Every scenario here was written red-first against a sabotaged app.
+//! The rules a change trips over are in `AGENTS.md` ("Harness, in one
+//! screen"); the build plan with all thirteen, untracked, is
+//! `.plans/rust-harness/plan.md` where it was built.
 //!
 //! `RUSTY_REPEAT=N` runs every scenario N times and reports each
 //! attempt - a timing claim is N of N, written down.

@@ -210,11 +210,14 @@ gh release create vx.y.z --title "Rusty NotePad x.y.z" --verify-tag \
 | `installer/setup.iss` | Inno Setup 7. Needs `-Installer`, and the tool, which the crate does not have. |
 | `README.md` | Architecture, roadmap, the `[PAIN]` list's home repo, provenance. |
 | `CHANGELOG.md` | Keep a Changelog. Versions follow the tag. |
-| `.plans/` | Session plans, untracked (`.gitignore`). The harness's rules live in `.plans/rust-harness/plan.md`; if it is not on your machine, the README's "The e2e harness" section has the three rules that matter. |
+| `.plans/` | Session plans, untracked (`.gitignore`) - so nothing in the tracked docs may be the only pointer to them. `.plans/rust-harness/plan.md` is the harness's full design, 13 numbered rules; the six that a change trips over are in *Harness, in one screen*, below, and that section is the tracked home. |
 
 ## Harness, in one screen
 
-The rules a change is most likely to trip over. The plan has the rest.
+The rules a change is most likely to trip over - only these; this is
+not a description of the harness (the README has that) and not its
+history (the plan has that). When a new scenario teaches a rule, it
+goes here, in one line, and nowhere else twice.
 
 - **A desktop is required.** The e2e suite needs a visible, **unlocked**
   desktop - a locked one composites nothing, and every pixel check reads

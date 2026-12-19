@@ -220,34 +220,22 @@ not freed memory.
 ## The e2e harness
 
 `tests/e2e.rs` drives the **real window**: it launches the release exe,
-types, posts menu commands and keys, answers message boxes and the real
+types, posts menu commands, answers message boxes and the real
 `GetSaveFileNameW`, drags selections, reads the clipboard, captures the
 client area pixel by pixel, flips the registry and watches the palette
-follow, and launches second instances to prove the single-instance
-handoff. 13 scenarios, each one **red-tested**: the app was sabotaged
-once per claim, the scenario failed by name, and the app was restored.
+follow, reads the menu and the accelerator table back, and launches
+second instances to prove the single-instance handoff. 13 scenarios,
+each one **red-tested**: the app was sabotaged once per claim, the
+scenario failed by name, and the app was restored.
 
-Three things a reader needs to know:
-
-- **It needs a desktop, so it is `#[ignore]`d.** `cargo test` runs the
-  179 windowless tests; the gate runs the e2e suite with
-  `cargo test --test e2e -- --ignored`. A **locked** desktop composites
-  nothing: every pixel check reads black. If a capture looks wrong,
-  look at the desktop before the code.
-- **It waits for conditions, never for time.** One primitive,
-  `wait_for(what, timeout, predicate)`, and a failure names what it was
-  waiting for: `timed out after 5s waiting for the file to be written`.
-  The only sleeps left are about time itself (caret blink, a negative
-  assertion after a fence).
-- **A timing claim is N of N, written down.** `RUSTY_REPEAT=10 cargo
-  test --test e2e -- --ignored` runs every scenario ten times and
-  reports each attempt. The measurement at the switch: **110/110
-  quiet, 110/110 with the CPU pinned at 100%** - where the PowerShell
-  harness it replaces lost 2 of 3 at idle.
+It needs a desktop, so it is `#[ignore]`d - `cargo test` runs the 179
+windowless tests; the gate runs the e2e suite with
+`cargo test --test e2e -- --ignored`. It replaced a PowerShell harness
+that lost 2 of 3 runs on this machine at idle; the Rust one measured
+**110/110 quiet, 110/110 with the CPU pinned at 100%**.
 
 The plumbing is in `tests/support/` (`App`, `win`, `theme`), and the
-design, with every lesson as a numbered rule, is in the plan file the
-harness was built from.
+rules a change is most likely to trip over are in `AGENTS.md`.
 
 ## Roadmap
 

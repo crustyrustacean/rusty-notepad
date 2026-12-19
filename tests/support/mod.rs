@@ -1,5 +1,6 @@
 //! The harness's plumbing. One `App` per scenario; everything else is
-//! a free function. See the plan: `.plans/rust-harness/plan.md`.
+//! a free function. The rules are in `AGENTS.md`, "Harness, in one
+//! screen".
 #![allow(unsafe_code)]
 
 pub mod app;
