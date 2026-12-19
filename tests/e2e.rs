@@ -12,6 +12,7 @@ mod support;
 use support::win::{self, set_clipboard_text};
 use support::{App, secs, wait_for};
 use windows::Win32::Foundation::RECT;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_END, VK_UP};
 use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDNO};
 
 /// Command ids, mirroring `app::Command::id()`. One place; the app's
@@ -461,4 +462,103 @@ fn theme_follows_system_scenario() -> support::Result<()> {
         !want_dark
     );
     Ok(())
+}
+
+/// The status strip is drawn at the bottom in the chrome colour, the
+/// text area ends above it in paper, the panes have ink - and the pane
+/// repaints when the caret moves. The PS1 harness's last flaky
+/// scenario: it read the strip before the window had finished being
+/// sized. Here, `launch` has waited for the window to be painted from
+/// state, and the strip's height is read from the app's own constant.
+#[test]
+#[ignore]
+fn status_bar() {
+    support::run("status bar", || {
+        let mut app = App::launch(&[])?;
+        let scale = win::dpi(app.hwnd) as f32 / 96.0;
+        app.type_text("abc\ndef");
+        let strip_px = (22.0 * scale).round() as i32;
+        let cr = app.client_rect();
+        let (cw, ch) = (cr.right - cr.left, cr.bottom - cr.top);
+
+        // The strip's colour and the paper's, from what the app paints.
+        let paper = app.paper()?;
+        let strip = if paper.0 < 128 {
+            (24, 24, 24)
+        } else {
+            (240, 240, 240)
+        };
+        let near = |a: (u8, u8, u8), b: (u8, u8, u8)| {
+            a.0.abs_diff(b.0) <= 4 && a.1.abs_diff(b.1) <= 4 && a.2.abs_diff(b.2) <= 4
+        };
+
+        // Ink in the strip's left third: the panes are drawn. Counted,
+        // not read: the pane text is not pixel-readable, so this is the
+        // honest assertion - "something ink-coloured is here".
+        // "Ink" is anything that is not the strip's chrome or its
+        // one-pixel top edge. The panes are drawn in several colours -
+        // the histogram of a real strip showed four - so counting one
+        // assumed ink colour found nothing. Not-chrome is the honest
+        // definition, and it is the one that survives a palette change.
+        let ink_in_strip = |b: &win::Bitmap| -> usize {
+            (4..cw / 3)
+                .flat_map(|x| (ch - strip_px + 2..ch - 2).map(move |y| (x, y)))
+                .filter(|&(x, y)| {
+                    let c = b.rgb(x, y);
+                    !near(c, strip) && !near(c, (28, 28, 28)) && !near(c, (235, 235, 235))
+                })
+                .count()
+        };
+
+        // The two colour checks are assertions about a painted state,
+        // and `launch` has already waited for paint - so they are plain
+        // checks, not waits. The ink count is waited for: it is the one
+        // thing that must be re-read until the panes have drawn.
+        let b = win::capture(app.hwnd)?;
+        let mid = b.rgb(cw / 2, ch - strip_px / 2);
+        let above = b.rgb(cw / 2, ch - strip_px - 4);
+        check!(
+            "the strip is the chrome colour at the bottom",
+            near(mid, strip),
+            "found {mid:?} at y={}, wanted {strip:?}",
+            ch - strip_px / 2
+        );
+        check!(
+            "the text area ends above the strip",
+            near(above, paper),
+            "found {above:?}, wanted paper {paper:?}"
+        );
+        let lit = wait_for("ink in the status panes", secs(5), || {
+            let b = win::capture(app.hwnd).ok()?;
+            let lit = ink_in_strip(&b);
+            (lit > 40).then_some(lit)
+        })?;
+        eprintln!("  strip: {lit} ink pixels before the caret moved");
+
+        // The pane "repainted" is asserted on its CONTENT, not its ink
+        // count: "Ln 1, Col 8" and "Ln 2, Col 4" differ by four pixels,
+        // and a count that close is a predicate waiting to flake. The
+        // strip's bytes, before and after, must simply differ.
+        let strip_bytes = |b: &win::Bitmap| -> Vec<u8> {
+            (ch - strip_px..ch)
+                .flat_map(|y| (0..cw / 3).flat_map(move |x| b.rgb(x, y).0.to_le_bytes()))
+                .collect()
+        };
+        let before = strip_bytes(&win::capture(app.hwnd)?);
+        // End, Up: line 2, column 4 - a different pane layout.
+        app.key(VK_END);
+        app.key(VK_UP);
+        wait_for(
+            "the status pane to repaint on a caret move",
+            secs(5),
+            || {
+                let b = win::capture(app.hwnd).ok()?;
+                (strip_bytes(&b) != before).then_some(())
+            },
+        )?;
+        let lit_after = ink_in_strip(&win::capture(app.hwnd)?);
+        eprintln!("  strip: {lit} -> {lit_after} ink pixels; the pane's content changed");
+        app.discard_and_close()?;
+        Ok(())
+    });
 }

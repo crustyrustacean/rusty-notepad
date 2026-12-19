@@ -258,6 +258,14 @@ impl App {
         win::type_text(self.hwnd, s);
     }
 
+    /// A virtual key, as WM_KEYDOWN. For arrows, Home, End, Delete -
+    /// what the app reads from `wParam`. Not for characters: those go
+    /// through `type_text`, as WM_CHAR.
+    pub fn key(&self, vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) {
+        use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
+        win::post(self.hwnd, WM_KEYDOWN, vk.0 as usize, 0);
+    }
+
     /// A menu command by id - the same ids `app::Command::id()` mints.
     pub fn command(&self, id: u32) {
         win::command(self.hwnd, id);
