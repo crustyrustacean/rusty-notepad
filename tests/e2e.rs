@@ -10,6 +10,7 @@
 mod support;
 
 use support::{App, secs, wait_for};
+use windows::Win32::Foundation::RECT;
 
 /// Command ids, mirroring `app::Command::id()`. One place; the app's
 /// `menu_ids_match_command_ids` test is the other half of this contract.
@@ -80,4 +81,51 @@ fn launch_and_title_scenario() -> support::Result<()> {
         status.code()
     );
     Ok(())
+}
+
+/// The harness testing itself: the capture is the client area at the
+/// client's size, the paper is a palette colour, and typed text is ink
+/// where it should be. A capture bug would fail every pixel check in
+/// every scenario; this one fails first, and says so.
+#[test]
+#[ignore]
+fn harness_capture_is_the_client_area() {
+    support::run("harness: capture is the client area", || {
+        let app = App::launch(&[])?;
+        let bmp = support::win::capture(app.hwnd)?;
+        let cr = app.client_rect();
+        check!(
+            "the capture is the client area, in physical pixels",
+            bmp.w == cr.right - cr.left && bmp.h == cr.bottom - cr.top,
+            "captured {}x{}, client {}x{}",
+            bmp.w,
+            bmp.h,
+            cr.right - cr.left,
+            cr.bottom - cr.top
+        );
+        let paper = bmp.rgb(bmp.w / 2, bmp.h / 2);
+        let dark = paper.0 < 128;
+        check!(
+            "the paper is a palette colour, dark or light",
+            dark || paper == (255, 255, 255),
+            "got {paper:?}"
+        );
+        // Type, and find the ink: it must be near the top-left margin and
+        // nowhere else in the top half.
+        app.type_text("Hg");
+        wait_for("the text to be painted", secs(5), || {
+            let b = support::win::capture(app.hwnd).ok()?;
+            b.ink_bbox(
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: b.w,
+                    bottom: b.h / 2,
+                },
+                paper,
+            )
+            .map(|r| (b, r))
+        })
+        .map(|_| ())
+    });
 }

@@ -179,9 +179,18 @@ pub fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
+/// Scenarios run ONE AT A TIME: the app is single-instance, the
+/// clipboard is global, the theme is the desktop's. `cargo test` runs
+/// `#[test]`s in parallel by default; this lock makes them serial, and
+/// the held guard is what proves it. (`--test-threads=1` would do the
+/// same from the gate's side; the lock makes it true however the test
+/// is run.)
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Run one scenario and turn a `Failure` into the test's panic - so the
 /// gate sees a normal failed test, with the diagnosis as its message.
 pub fn run(name: &str, f: fn() -> Result<()>) {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     eprint!("  {name}: ");
     match f() {
         Ok(()) => eprintln!("ok"),

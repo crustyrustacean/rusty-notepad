@@ -194,3 +194,180 @@ pub fn command(h: HWND, id: u32) {
 pub fn close(h: HWND) {
     post(h, 0x0010, 0, 0);
 }
+
+// ---- pixels ---------------------------------------------------------------
+
+/// A captured client area: top-down, BGRA, PHYSICAL pixels.
+pub struct Bitmap {
+    pub w: i32,
+    pub h: i32,
+    pub px: Vec<u8>,
+}
+
+impl Bitmap {
+    pub fn rgb(&self, x: i32, y: i32) -> (u8, u8, u8) {
+        let i = ((y as usize) * (self.w as usize) + x as usize) * 4;
+        (self.px[i + 2], self.px[i + 1], self.px[i])
+    }
+
+    /// Far enough from `paper` to be a drawn thing - the PS1 threshold.
+    pub fn is_ink(&self, x: i32, y: i32, paper: (u8, u8, u8)) -> bool {
+        let c = self.rgb(x, y);
+        (c.0 as i32 - paper.0 as i32).abs()
+            + (c.1 as i32 - paper.1 as i32).abs()
+            + (c.2 as i32 - paper.2 as i32).abs()
+            > 60
+    }
+
+    pub fn count_ink(&self, r: RECT, paper: (u8, u8, u8)) -> usize {
+        let mut n = 0;
+        for y in r.top.max(0)..r.bottom.min(self.h) {
+            for x in r.left.max(0)..r.right.min(self.w) {
+                if self.is_ink(x, y, paper) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// The bounding box of ink inside `r`, if any.
+    pub fn ink_bbox(&self, r: RECT, paper: (u8, u8, u8)) -> Option<RECT> {
+        let mut b: Option<RECT> = None;
+        for y in r.top.max(0)..r.bottom.min(self.h) {
+            for x in r.left.max(0)..r.right.min(self.w) {
+                if self.is_ink(x, y, paper) {
+                    b = Some(match b {
+                        None => RECT {
+                            left: x,
+                            top: y,
+                            right: x + 1,
+                            bottom: y + 1,
+                        },
+                        Some(b) => RECT {
+                            left: b.left.min(x),
+                            top: b.top.min(y),
+                            right: b.right.max(x + 1),
+                            bottom: b.bottom.max(y + 1),
+                        },
+                    });
+                }
+            }
+        }
+        b
+    }
+
+    /// Write a 24-bit BMP by hand - no image crate in the harness. For a
+    /// human, after a failure.
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let row = ((self.w * 3 + 3) / 4) * 4;
+        let size = 54 + (row * self.h) as u32;
+        let mut f = Vec::with_capacity(size as usize);
+        f.extend_from_slice(b"BM");
+        f.extend_from_slice(&size.to_le_bytes());
+        f.extend_from_slice(&[0; 4]);
+        f.extend_from_slice(&54u32.to_le_bytes());
+        f.extend_from_slice(&40u32.to_le_bytes());
+        f.extend_from_slice(&self.w.to_le_bytes());
+        f.extend_from_slice(&(-self.h).to_le_bytes());
+        f.extend_from_slice(&1u16.to_le_bytes());
+        f.extend_from_slice(&24u16.to_le_bytes());
+        f.extend_from_slice(&0u32.to_le_bytes());
+        f.extend_from_slice(&((row * self.h) as u32).to_le_bytes());
+        f.extend_from_slice(&2835u32.to_le_bytes());
+        f.extend_from_slice(&2835u32.to_le_bytes());
+        f.extend_from_slice(&0u32.to_le_bytes());
+        f.extend_from_slice(&0u32.to_le_bytes());
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let i = ((y * self.w + x) * 4) as usize;
+                f.push(self.px[i]);
+                f.push(self.px[i + 1]);
+                f.push(self.px[i + 2]);
+            }
+            let pad = (row - self.w * 3) as usize;
+            f.extend(std::iter::repeat_n(0u8, pad));
+        }
+        std::fs::write(path, f)
+    }
+}
+
+/// `PrintWindow` the whole window, keep the client area. `PW_RENDERFULLCONTENT`
+/// is the compositor's view: D2D content included, colours exact (a screen
+/// copy goes through the compositor and shifts them).
+pub fn capture(h: HWND) -> super::app::Result<Bitmap> {
+    use windows::Win32::Graphics::Gdi::{
+        BITMAPINFO, BITMAPINFOHEADER, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
+        DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    // [PAIN] #53: PrintWindow is filed under Storage::Xps in the windows
+    // crate - the SDK's header grouping, not Win32's - and needs the
+    // Win32_Storage_Xps feature. It is a user32 call about windows.
+    use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+    // PW_RENDERFULLCONTENT (2): the compositor's view, so D2D content is
+    // included and colours are exact. The crate names only PW_CLIENTONLY;
+    // the SDK's value is 2 and has been since Windows 8.1.
+    const PW_RENDERFULLCONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
+    use super::app::Failure;
+
+    // SAFETY: every handle below is checked; every object is deleted on
+    // every path, including the error ones.
+    unsafe {
+        let cr = client_rect(h);
+        let (w, hgt) = (width(cr), height(cr));
+        let mut pt = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+        let _ = ClientToScreen(h, &mut pt);
+        let mut wr = RECT::default();
+        let _ = GetWindowRect(h, &mut wr);
+        let (fw, fh) = (width(wr), height(wr));
+        let (ox, oy) = (pt.x - wr.left, pt.y - wr.top);
+
+        let hdc = GetDC(Some(h));
+        let mdc = CreateCompatibleDC(Some(hdc));
+        let bmp = CreateCompatibleBitmap(hdc, fw, fh);
+        let old = SelectObject(mdc, bmp.into());
+        PrintWindow(h, mdc, PW_RENDERFULLCONTENT)
+            .ok()
+            .map_err(|e| Failure(format!("PrintWindow: {e}")))?;
+        let mut bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: fw,
+                biHeight: -fh,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut full = vec![0u8; (fw * fh * 4) as usize];
+        let lines = GetDIBits(
+            mdc,
+            bmp,
+            0,
+            fh as u32,
+            Some(full.as_mut_ptr() as *mut _),
+            &mut bi,
+            DIB_RGB_COLORS,
+        );
+        SelectObject(mdc, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mdc);
+        ReleaseDC(Some(h), hdc);
+        if lines == 0 {
+            return Err(Failure("GetDIBits returned no lines".into()));
+        }
+        let mut px = Vec::with_capacity((w * hgt * 4) as usize);
+        for y in 0..hgt {
+            let src = ((oy + y) * fw + ox) as usize * 4;
+            if src + (w as usize) * 4 > full.len() {
+                return Err(Failure(
+                    "client area lies outside the captured window".into(),
+                ));
+            }
+            px.extend_from_slice(&full[src..src + (w as usize) * 4]);
+        }
+        Ok(Bitmap { w, h: hgt, px })
+    }
+}
