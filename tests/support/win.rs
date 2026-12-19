@@ -504,6 +504,127 @@ pub fn capture(h: HWND) -> super::app::Result<Bitmap> {
     }
 }
 
+/// The shortcut hint as the floor spells it in a menu row: modifiers in
+/// a fixed order, the key upper-cased, joined with "+". A second
+/// spelling of `win::menu`'s private one, on purpose - the scenario
+/// `menu_matches_the_data` compares the WINDOW's hint against this, so
+/// if the two ever drift the e2e suite fails by name. The alternative,
+/// reaching into the floor from the harness, is worse.
+pub fn shortcut_text(key: char, ctrl: bool, shift: bool) -> String {
+    let mut text = String::new();
+    if ctrl {
+        text.push_str("Ctrl+");
+    }
+    if shift {
+        text.push_str("Shift+");
+    }
+    text.push(key.to_ascii_uppercase());
+    text
+}
+
+// ---- the menu ---------------------------------------------------------------
+
+/// One row of a menu as the window carries it: what `app::MENU` claims,
+/// read back. `command` is `None` for a separator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuRow {
+    /// The command id, exactly as the window will report it in WM_COMMAND.
+    pub id: u32,
+    /// The text with the accelerator marker (`&`) stripped: "Save As...", and the
+    /// hint after the tab, if any: "Ctrl+Shift+S".
+    pub text: String,
+    /// The text after the tab, if any - the shortcut hint.
+    pub hint: Option<String>,
+    pub separator: bool,
+}
+
+/// Every menu bar item: its label, and the rows of its dropdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuTop {
+    /// The top-level label with the accelerator marker stripped: "File".
+    pub label: String,
+    pub rows: Vec<MenuRow>,
+}
+
+/// The menu the window ACTUALLY carries - read back from the window, so
+/// a claim about a menu row is a fact about the window and not about
+/// `app::MENU`. Cross-process: a menu is a kernel object and Win32
+/// marshals the read, the same way it does for a window's text.
+pub fn menu_rows(h: HWND) -> super::app::Result<Vec<MenuTop>> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMenu, GetMenuItemCount, GetMenuItemInfoW, GetMenuStringW, GetSubMenu, MENU_ITEM_FLAGS,
+        MENUITEMINFOW, MF_BYPOSITION, MFT_SEPARATOR, MIIM_FTYPE, MIIM_ID, MIIM_STRING,
+    };
+    /// Read one item by position: id, type, and text. `mii.cch` is in
+    /// OUT for the text length, so the text is fetched in a second call
+    /// sized to it - the documented two-step.
+    fn item(
+        hmenu: windows::Win32::UI::WindowsAndMessaging::HMENU,
+        pos: u32,
+    ) -> Option<(u32, bool, String)> {
+        let mut mii = MENUITEMINFOW {
+            cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_ID | MIIM_FTYPE | MIIM_STRING,
+            ..Default::default()
+        };
+        // SAFETY: `hmenu` is live (it is the window's bar, or a submenu
+        // of it that GetSubMenu returned); `mii` is sized correctly.
+        unsafe { GetMenuItemInfoW(hmenu, pos, true, &mut mii) }.ok()?;
+        let separator = mii.fType == MFT_SEPARATOR;
+        let mut buf = vec![0u16; mii.cch as usize + 1];
+        mii.dwTypeData = windows::core::PWSTR::from_raw(buf.as_mut_ptr());
+        mii.cch = buf.len() as u32;
+        // SAFETY: as above; `buf` is live for the call and sized to the
+        // length Win32 reported, plus the terminator.
+        unsafe { GetMenuItemInfoW(hmenu, pos, true, &mut mii) }.ok()?;
+        let text = String::from_utf16_lossy(&buf[..mii.cch as usize]);
+        Some((mii.wID, separator, text))
+    }
+    fn count(hmenu: windows::Win32::UI::WindowsAndMessaging::HMENU) -> i32 {
+        // SAFETY: a plain query on a live menu.
+        unsafe { GetMenuItemCount(Some(hmenu)) }
+    }
+    // SAFETY: `h` is the harness's own app's window; GetMenu is a plain
+    // query and returns a null menu for a window without one.
+    let bar = unsafe { GetMenu(h) };
+    if bar.is_invalid() {
+        return Err(super::app::Failure("the window carries no menu bar".into()));
+    }
+    let by_position = MENU_ITEM_FLAGS(MF_BYPOSITION.0);
+    let mut tops = Vec::new();
+    for top in 0..count(bar) {
+        // SAFETY: `bar` is live; `top` is in range by the count above.
+        let sub = unsafe { GetSubMenu(bar, top) };
+        let mut buf = [0u16; 64];
+        // SAFETY: as above; `buf` outlives the call.
+        let n = unsafe { GetMenuStringW(bar, top as u32, Some(&mut buf), by_position) };
+        let label = String::from_utf16_lossy(&buf[..n as usize]);
+        let mut rows = Vec::new();
+        if !sub.is_invalid() {
+            for pos in 0..count(sub) {
+                let (id, separator, text) = item(sub, pos as u32).ok_or_else(|| {
+                    super::app::Failure(format!("reading menu row {pos} of {label}"))
+                })?;
+                let (text, hint) = match text.split_once('\t') {
+                    Some((t, hint)) => (t.to_owned(), Some(hint.to_owned())),
+                    None => (text, None),
+                };
+                rows.push(MenuRow {
+                    id,
+                    text: text.replace('&', ""),
+                    hint,
+                    separator,
+                });
+            }
+        }
+        tops.push(MenuTop {
+            label: label.replace('&', ""),
+            rows,
+        });
+    }
+    Ok(tops)
+}
+
 // ---- dialogs ---------------------------------------------------------------
 
 /// Every modal `#32770` owned by our process.

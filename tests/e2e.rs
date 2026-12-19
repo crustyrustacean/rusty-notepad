@@ -102,6 +102,108 @@ fn launch_and_title_scenario() -> support::Result<()> {
     Ok(())
 }
 
+/// The menu the window CARRIES is the menu `app::MENU` declares, read
+/// back row for row - id, order, label, separator, and the shortcut
+/// hint after the tab - for every top-level menu. This is the claim a
+/// posted `WM_COMMAND` can never make: posting an id proves the
+/// handler works, not that a user could ever reach it. And one rule
+/// the data does not state, so the window is asked to: **ids follow
+/// menu order**, which puts Exit last.
+#[test]
+#[ignore]
+fn menu_matches_the_data() {
+    support::run("menu matches the data", || {
+        let mut app = App::launch(&[])?;
+        let carried = win::menu_rows(app.hwnd)?;
+        let declared = rusty_notepad::app::MENU;
+        check!(
+            "every top-level menu is carried, in order",
+            carried
+                .iter()
+                .map(|t| t.label.as_str())
+                .eq(declared.iter().map(|m| m.label.replace('&', ""))),
+            "carried {:?}, declared {:?}",
+            carried.iter().map(|t| &t.label).collect::<Vec<_>>(),
+            declared
+                .iter()
+                .map(|m| m.label.replace('&', ""))
+                .collect::<Vec<_>>()
+        );
+        for (top, want) in carried.iter().zip(declared) {
+            check!(
+                "every declared row is carried, in order",
+                top.rows.len() == want.items.len(),
+                "{}: carried {} rows, declared {}",
+                top.label,
+                top.rows.len(),
+                want.items.len()
+            );
+            for (row, item) in top.rows.iter().zip(want.items) {
+                match item.command {
+                    None => check!(
+                        "{}: a separator where declared",
+                        row.separator,
+                        "{}",
+                        top.label
+                    ),
+                    Some(command) => {
+                        check!(
+                            "{} > {} is row id {}",
+                            !row.separator && row.id == command.id(),
+                            "carried id {}{}",
+                            row.id,
+                            if row.separator { ", a separator" } else { "" }
+                        );
+                        check!(
+                            "{} > {} carries its label",
+                            row.text == item.label.replace('&', ""),
+                            "carried {:?}, declared {:?}",
+                            row.text,
+                            item.label
+                        );
+                        // The hint is the floor's spelling of the shortcut
+                        // the app declares - "Ctrl+Shift+S", or none.
+                        let want_hint =
+                            command.accel().map(|(k, c, s)| win::shortcut_text(k, c, s));
+                        check!(
+                            "{} > {} carries its shortcut hint",
+                            row.hint == want_hint,
+                            "carried {:?}, declared {:?}",
+                            row.hint,
+                            want_hint
+                        );
+                    }
+                }
+            }
+        }
+
+        // The rule the data cannot state about itself: within a menu,
+        // command ids ascend with position. A row inserted "where there
+        // was a gap" breaks this - Save As took 104 because Exit had
+        // 103, and the File menu read 100, 101, 102, 104, 103. (Edit
+        // had the same inversion, Paste Clean 204 before Select All
+        // 203, long before that - nothing had ever read it back.)
+        for top in &carried {
+            let ids: Vec<u32> = top
+                .rows
+                .iter()
+                .filter(|r| !r.separator)
+                .map(|r| r.id)
+                .collect();
+            for pair in ids.windows(2) {
+                check!(
+                    "ids ascend with position",
+                    pair[0] < pair[1],
+                    "{}: {ids:?}",
+                    top.label
+                );
+            }
+        }
+        app.close()?;
+        Ok(())
+    })
+}
+
 /// The harness testing itself: the capture is the client area at the
 /// client's size, the paper is a palette colour, and typed text is ink
 /// where it should be. A capture bug would fail every pixel check in

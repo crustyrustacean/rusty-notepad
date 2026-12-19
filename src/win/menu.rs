@@ -169,6 +169,7 @@ fn shortcut_text((key, ctrl, shift): (char, bool, bool)) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::CopyAcceleratorTableW;
 
     /// The hint is the floor's format: modifiers in a fixed order, the
     /// key upper-cased, joined with "+". The app owns the words, this owns
@@ -181,17 +182,67 @@ mod tests {
         assert_eq!(shortcut_text(('x', false, false)), "X");
     }
 
-    /// Every command with a shortcut is in the accelerator table exactly
-    /// once, keyed to its own id - the table and the menu labels are built
-    /// from the same data, so they cannot drift.
+    /// The table, read back with CopyAcceleratorTableW and checked
+    /// ENTRY BY ENTRY: every command with a shortcut is in it exactly
+    /// once, under that command's own id, with the key and modifiers
+    /// `accel()` says. The table and the menu are built from the same
+    /// data, so they cannot drift - and this is the test that proves it,
+    /// rather than counting entries (which passes with every entry
+    /// wrong).
     #[test]
     fn every_shortcut_is_in_the_table_under_its_own_id() {
         let menu = Menu::build().unwrap();
-        let n = app::Command::ALL
-            .iter()
-            .filter(|c| c.accel().is_some())
-            .count();
-        assert!(n > 0);
-        let _ = menu.accel();
+        let table = read_back(menu.accel());
+        for command in app::Command::ALL {
+            let key = command.accel();
+            let mine: Vec<&ACCEL> = table
+                .iter()
+                .filter(|a| a.cmd == command.id() as u16)
+                .collect();
+            match key {
+                Some((key, ctrl, shift)) => {
+                    assert_eq!(
+                        mine.len(),
+                        1,
+                        "{command:?} should be in the table exactly once; found {}",
+                        mine.len()
+                    );
+                    let a = mine[0];
+                    assert_eq!(a.key, key.to_ascii_uppercase() as u16, "{command:?} key");
+                    assert!(a.fVirt.contains(FVIRTKEY), "{command:?} FVIRTKEY");
+                    assert_eq!(a.fVirt.contains(FCONTROL), ctrl, "{command:?} Ctrl");
+                    assert_eq!(a.fVirt.contains(FSHIFT), shift, "{command:?} Shift");
+                }
+                None => assert!(
+                    mine.is_empty(),
+                    "{command:?} has no shortcut but is in the table: {:?}",
+                    mine
+                ),
+            }
+        }
+        // And nothing is in the table that is not a command's shortcut.
+        assert_eq!(
+            table.len(),
+            app::Command::ALL
+                .iter()
+                .filter(|c| c.accel().is_some())
+                .count(),
+            "the table holds an entry that belongs to no command"
+        );
+    }
+
+    /// The accelerator table as Win32 built it, read back.
+    fn read_back(table: HACCEL) -> Vec<ACCEL> {
+        // First call with no buffer: returns the entry count.
+        // SAFETY: `table` is a live accelerator table from `Menu::build`;
+        // a null buffer is the documented way to ask for the count.
+        let n = unsafe { CopyAcceleratorTableW(table, None) };
+        assert!(n > 0, "the table is empty");
+        let mut entries: Vec<ACCEL> = vec![ACCEL::default(); n as usize];
+        // SAFETY: `entries` is sized to the count Win32 just reported, and
+        // lives for the call; the call writes at most that many.
+        let copied = unsafe { CopyAcceleratorTableW(table, Some(&mut entries)) };
+        assert_eq!(copied, n, "the table changed size between the two calls");
+        entries
     }
 }
