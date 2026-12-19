@@ -3,7 +3,8 @@
 //! `#[ignore]`d by default - it needs a visible, UNLOCKED desktop (a
 //! locked one composites nothing; every pixel check reads black). The
 //! gate runs it: `cargo test --test e2e -- --ignored`. Thirteen scenarios,
-//! ~9 s. Each `#[test]` is one scenario; each scenario is a sequence of
+//! ~9 s. This header is the one place the count is written down - change
+//! it when you add or remove a scenario. Each `#[test]` is one scenario; each scenario is a sequence of
 //! `check!`s, and every wait names what it is waiting for.
 //!
 //! The plumbing is `support/`: `app` (one `App` per scenario, and

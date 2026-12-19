@@ -224,15 +224,16 @@ types, posts menu commands, answers message boxes and the real
 `GetSaveFileNameW`, drags selections, reads the clipboard, captures the
 client area pixel by pixel, flips the registry and watches the palette
 follow, reads the menu and the accelerator table back, and launches
-second instances to prove the single-instance handoff. 13 scenarios,
-each one **red-tested**: the app was sabotaged once per claim, the
+second instances to prove the single-instance handoff. Every scenario
+is **red-tested**: the app was sabotaged once per claim, the
 scenario failed by name, and the app was restored.
 
-It needs a desktop, so it is `#[ignore]`d - `cargo test` runs the 179
-windowless tests; the gate runs the e2e suite with
+It needs a desktop, so it is `#[ignore]`d: `cargo test` runs the
+windowless tests only, and the gate runs the e2e suite with
 `cargo test --test e2e -- --ignored`. It replaced a PowerShell harness
-that lost 2 of 3 runs on this machine at idle; the Rust one measured
-**110/110 quiet, 110/110 with the CPU pinned at 100%**.
+that lost 2 of 3 runs on this machine at idle; the Rust one, measured
+on 2026-12-18, ran **110/110 quiet and 110/110 with the CPU pinned at
+100%**.
 
 The plumbing is in `tests/support/` (`App`, `win`, `theme`), and the
 rules a change is most likely to trip over are in `AGENTS.md`.
@@ -294,7 +295,7 @@ In the order the need will be felt (✓ = shipped):
    `WM_SETTINGCHANGE`); a status bar (Ln/Col, size, scale); single instance
    with "Open with" from Explorer over `WM_COPYDATA` (`win/instance.rs`);
    owned menu and accelerator handles (`AutoMenu`). The e2e harness
-   (`tests/e2e.rs`) drives the real window: 13 scenarios, pixels included,
+   (`tests/e2e.rs`) drives the real window, pixels included,
    each red-tested against a sabotaged app.
    **The gate** (`tools/gate.ps1`): fmt, clippy with `-D warnings`,
    test, release build, the harness - one command, run by
