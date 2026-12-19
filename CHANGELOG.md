@@ -5,6 +5,32 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
+## [0.9.1] - 2026-12-18
+
+A polish release: the e2e harness reads the way it runs. No change to
+the app - the binary is 0.9.0's - and no change to what the harness
+checks; five commits that change what the next reader has to hold in
+their head.
+
+### Changed
+
+- **The first scenario reads like the others** (`70e0c7b`).
+  `launch_and_title` was written before the helpers existed and never
+  went back: a hand-rolled dialog lookup, `IDNO` as a magic `7`,
+  `support::win::` four times against the file's own import.
+- **The palette is imported, not spelled** (`a655062`). The crate has a
+  `lib.rs`, so the harness imports `app::LIGHT` and `app::DARK` - the
+  pixel checks had been copying their values by hand, and now cannot
+  drift. `App::palette()` / `require_palette()`.
+- **The pixel vocabulary lives on `Bitmap`** (`c00cfe6`):
+  `count_foreign` beside `count_ink`, `win::near`, and two free
+  helpers gone.
+- **`Scratch`: a %TEMP% directory per scenario, removed by `Drop`**
+  (`69e2900`). Verified on the failure path - a sabotaged run leaves
+  nothing behind.
+- The harness's header names the support modules and the
+  unlocked-desktop rule (`2e05517`).
+
 ## [0.9.0] - 2026-12-18
 
 The harness release. The PowerShell smoke harness is gone; in its place
