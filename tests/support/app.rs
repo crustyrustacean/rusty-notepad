@@ -211,6 +211,34 @@ impl App {
         })
     }
 
+    /// Whether the window's chrome is set to dark: the
+    /// USE_IMMERSIVE_DARK_MODE attribute, read back from DWM. This is
+    /// the boolean the app CONTROLS - the one win/theme.rs sends - so
+    /// it is the honest thing to assert. Not the title bar's luma: with
+    /// "show accent colour on title bars" on, the frame is the accent,
+    /// and a pixel test would be testing the desktop's settings.
+    pub fn chrome_dark(&self) -> Option<bool> {
+        use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmGetWindowAttribute};
+        let mut value: i32 = -1;
+        // SAFETY: out-pointer sized to the attribute's documented 4 bytes.
+        let hr = unsafe {
+            DwmGetWindowAttribute(
+                self.hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                std::ptr::from_mut(&mut value).cast(),
+                4,
+            )
+        };
+        hr.is_ok().then_some(value != 0)
+    }
+
+    /// The paper colour: the pixel at the centre of the client area,
+    /// which is blank in every scenario that asks.
+    pub fn paper(&self) -> Result<(u8, u8, u8)> {
+        let b = win::capture(self.hwnd)?;
+        Ok(b.rgb(b.w / 2, b.h / 2))
+    }
+
     /// Wait until the title carries the dirty flag. Six scenarios were
     /// each spelling this; the flag is the app's own account.
     pub fn wait_dirty(&self) -> Result<()> {

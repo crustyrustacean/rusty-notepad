@@ -294,6 +294,96 @@ impl Bitmap {
         }
         b
     }
+
+    /// Write a 24-bit BMP by hand - no image crate in the harness. For a
+    /// human, after a failure. Earned its keep the day the capture itself
+    /// turned out to be a white/black mask: no histogram answers "what
+    /// IS this"; a picture does.
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let row = ((self.w * 3 + 3) / 4) * 4;
+        let size = 54 + (row * self.h) as u32;
+        let mut f = Vec::with_capacity(size as usize);
+        f.extend_from_slice(b"BM");
+        f.extend_from_slice(&size.to_le_bytes());
+        f.extend_from_slice(&[0; 4]);
+        f.extend_from_slice(&54u32.to_le_bytes());
+        f.extend_from_slice(&40u32.to_le_bytes());
+        f.extend_from_slice(&self.w.to_le_bytes());
+        f.extend_from_slice(&(-self.h).to_le_bytes());
+        f.extend_from_slice(&1u16.to_le_bytes());
+        f.extend_from_slice(&24u16.to_le_bytes());
+        f.extend_from_slice(&0u32.to_le_bytes());
+        f.extend_from_slice(&((row * self.h) as u32).to_le_bytes());
+        f.extend_from_slice(&2835u32.to_le_bytes());
+        f.extend_from_slice(&2835u32.to_le_bytes());
+        f.extend_from_slice(&0u32.to_le_bytes());
+        f.extend_from_slice(&0u32.to_le_bytes());
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let i = ((y * self.w + x) * 4) as usize;
+                f.push(self.px[i]);
+                f.push(self.px[i + 1]);
+                f.push(self.px[i + 2]);
+            }
+            let pad = (row - self.w * 3) as usize;
+            f.extend(std::iter::repeat_n(0u8, pad));
+        }
+        std::fs::write(path, f)
+    }
+}
+
+/// The OTHER capture: a copy of the screen, over the client area. Goes
+/// through the compositor, so it needs the window on top and unobscured,
+/// and colours may shift by the colour profile - which a probe can
+/// measure. For the day PrintWindow stops rendering D2D content.
+pub fn capture_screen(h: HWND) -> super::app::Result<Bitmap> {
+    use windows::Win32::Graphics::Gdi::{
+        BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap,
+        CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
+        SRCCOPY, SelectObject,
+    };
+    // SAFETY: handles are checked; every object is deleted on every path.
+    unsafe {
+        let cr = client_rect(h);
+        let (w, hgt) = (width(cr), height(cr));
+        let mut pt = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+        let _ = ClientToScreen(h, &mut pt);
+        let sdc = GetDC(None);
+        let mdc = CreateCompatibleDC(Some(sdc));
+        let bmp = CreateCompatibleBitmap(sdc, w, hgt);
+        let old = SelectObject(mdc, bmp.into());
+        BitBlt(mdc, 0, 0, w, hgt, Some(sdc), pt.x, pt.y, SRCCOPY)
+            .map_err(|e| super::app::Failure(format!("BitBlt: {e}")))?;
+        let mut bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -hgt,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut px = vec![0u8; (w * hgt * 4) as usize];
+        let lines = GetDIBits(
+            mdc,
+            bmp,
+            0,
+            hgt as u32,
+            Some(px.as_mut_ptr() as *mut _),
+            &mut bi,
+            DIB_RGB_COLORS,
+        );
+        SelectObject(mdc, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mdc);
+        ReleaseDC(None, sdc);
+        if lines == 0 {
+            return Err(super::app::Failure("GetDIBits returned no lines".into()));
+        }
+        Ok(Bitmap { w, h: hgt, px })
+    }
 }
 
 /// `PrintWindow` the whole window, keep the client area. `PW_RENDERFULLCONTENT`
