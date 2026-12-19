@@ -9,8 +9,10 @@
 #[macro_use]
 mod support;
 
+use support::win;
 use support::{App, secs, wait_for};
 use windows::Win32::Foundation::RECT;
+use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDNO};
 
 /// Command ids, mirroring `app::Command::id()`. One place; the app's
 /// `menu_ids_match_command_ids` test is the other half of this contract.
@@ -127,5 +129,49 @@ fn harness_capture_is_the_client_area() {
             .map(|r| (b, r))
         })
         .map(|_| ())
+    });
+}
+
+/// The unsaved-changes triad through the window's X: Cancel keeps the
+/// document, No discards it and exits. (Save-first is its own scenario:
+/// it needs the file dialog.)
+#[test]
+#[ignore]
+fn unsaved_on_close() {
+    support::run("unsaved on close", || {
+        // Cancel first: the window stays, and so does the document.
+        let mut app = App::launch(&[])?;
+        app.type_text("keep me");
+        wait_for("the title's dirty flag", secs(5), || {
+            app.title().contains('*').then_some(())
+        })?;
+        app.post_close();
+        let d = app.expect_dialog("the unsaved-changes question")?;
+        check!(
+            "the question names the document",
+            win::dialog_text(d).contains("Save changes to"),
+            "got {:?}",
+            win::dialog_text(d)
+        );
+        let labels: Vec<String> = win::dialog_buttons(d).into_iter().map(|b| b.1).collect();
+        check!("three buttons", labels.len() == 3, "{labels:?}");
+        win::press(d, IDCANCEL.0 as u32)?;
+        check!("Cancel keeps the window", app.alive(), "it exited");
+        wait_for("the title to stay dirty", secs(5), || {
+            app.title().contains('*').then_some(())
+        })?;
+
+        // No: discards, and the window closes cleanly.
+        app.post_close();
+        let d = app.expect_dialog("the unsaved-changes question")?;
+        win::press(d, IDNO.0 as u32)?;
+        app.wait_exit("the app to exit after No")?;
+        check!(
+            "the exit is clean",
+            app.exit_code() == Some(0),
+            "{:?}",
+            app.exit_code()
+        );
+        Ok(())
     });
 }

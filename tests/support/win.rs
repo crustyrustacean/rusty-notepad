@@ -14,8 +14,8 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID,
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW, SendMessageW, WM_COMMAND,
-    WM_GETTEXT, WM_GETTEXTLENGTH,
+    GetWindowThreadProcessId, IDCANCEL, IDNO, IDOK, IDYES, IsWindow, IsWindowVisible, PostMessageW,
+    SendMessageW, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH,
 };
 use windows::core::PCWSTR;
 
@@ -370,4 +370,49 @@ pub fn capture(h: HWND) -> super::app::Result<Bitmap> {
         }
         Ok(Bitmap { w, h: hgt, px })
     }
+}
+
+// ---- dialogs ---------------------------------------------------------------
+
+/// Every modal `#32770` owned by our process.
+pub fn dialogs(pid: u32) -> Vec<HWND> {
+    windows_of(pid)
+        .into_iter()
+        .filter(|h| class_name(*h) == "#32770")
+        .collect()
+}
+
+/// The message a MessageBox shows its user: its static, id 0xFFFF.
+pub fn dialog_text(h: HWND) -> String {
+    child_text(h, 0xFFFF).unwrap_or_default()
+}
+
+/// The buttons of a MessageBox as (control id, label) - "Yes", "No",
+/// "Cancel", "OK" in whatever language Windows is running.
+pub fn dialog_buttons(h: HWND) -> Vec<(u32, String)> {
+    [IDYES, IDNO, IDCANCEL, IDOK]
+        .into_iter()
+        .filter_map(|id| child_text(h, id.0).map(|t| (id.0 as u32, t)))
+        .collect()
+}
+
+/// True once `h` is no longer a window.
+pub fn gone(h: HWND) -> bool {
+    // SAFETY: defined for invalid handles; returns FALSE for them.
+    !unsafe { IsWindow(Some(h)) }.as_bool()
+}
+
+/// Press a button on a dialog, and wait until the dialog is gone.
+/// `[PAIN] #46`: a MessageBox runs its own message loop, so the app is
+/// frozen until the button lands, and a test that assumes it has landed
+/// races the teardown. "Gone" is the condition.
+pub fn press(h: HWND, id: u32) -> super::app::Result<()> {
+    // SAFETY: `h` came from `dialogs()`, an enumerated window of our pid.
+    unsafe { PostMessageW(Some(h), WM_COMMAND, WPARAM(id as usize), LPARAM(0)) }
+        .map_err(|e| super::app::Failure(format!("pressing {id} on the dialog: {e}")))?;
+    super::app::wait_for(
+        "the dialog to close",
+        std::time::Duration::from_secs(5),
+        || gone(h).then_some(()),
+    )
 }

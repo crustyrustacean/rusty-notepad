@@ -76,6 +76,7 @@ pub const CLASS: &str = "RustyNotePad";
 /// alive, so a failing scenario never leaves a window behind.
 pub struct App {
     child: Child,
+    pid: u32,
     pub hwnd: HWND,
 }
 
@@ -115,6 +116,7 @@ impl App {
         // "the window to exist" must not orphan the process it started.
         let mut app = App {
             child,
+            pid,
             hwnd: HWND::default(),
         };
         app.hwnd = wait_for("the window to exist", secs(10), || {
@@ -158,6 +160,31 @@ impl App {
     /// Is the process still running?
     pub fn alive(&mut self) -> bool {
         self.child.try_wait().ok().flatten().is_none()
+    }
+
+    pub fn exited(&mut self) -> bool {
+        !self.alive()
+    }
+
+    /// The process's exit code, once it has exited.
+    pub fn exit_code(&mut self) -> Option<i32> {
+        self.child
+            .try_wait()
+            .ok()
+            .flatten()
+            .map(|s| s.code().unwrap_or(-1))
+    }
+
+    /// WM_CLOSE, WITHOUT waiting for the exit: for the path where a dirty
+    /// document raises the triad and the scenario must answer it first.
+    pub fn post_close(&self) {
+        win::close(self.hwnd);
+    }
+
+    /// The modal dialog our process owns, once it is up.
+    pub fn expect_dialog(&self, what: &str) -> Result<HWND> {
+        let pid = self.pid;
+        wait_for(what, secs(5), || win::dialogs(pid).into_iter().next())
     }
 
     /// Wait for the process to exit; `what` names the expectation.
