@@ -17,6 +17,30 @@ powershell -File tools/gate.ps1   # the gate: fmt, clippy, test, build, e2e
 
 ---
 
+## Installing
+
+**As a user:** download `rusty-notepad-<version>-setup.exe` from the
+[releases](https://github.com/crustyrustacean/rusty-notepad/releases) page
+and run it. Per-user - no admin, no UAC - into `%LocalAppData%\Programs`.
+It appears in Add/Remove Programs and the Start menu, offers itself under
+"Open with" for `.txt` files (without taking over the default), and
+uninstalls without leaving a key behind. The bare `rusty-notepad.exe` is
+also attached, for people who want a file, not an installer.
+
+**Expect SmartScreen on first run.** The binaries are not code-signed -
+a certificate is the one thing money buys, and a hobby project does not
+have one. "Windows protected your PC" > *More info* > *Run anyway* is
+the honest path; the README saying so is the alternative to a cert.
+
+**To build the installer:** [Inno Setup 7](https://jrsoftware.org/isinfo.php)
+(free for non-commercial use; a per-user install is fine), then
+`powershell -File tools/gate.ps1 -Installer`, or `iscc installer\setup.iss`
+on its own. The script reads the version **from the exe's own
+VERSIONINFO** - which `build.rs` generates from `Cargo.toml` - so the
+installer cannot disagree with the binary inside it. The install and
+uninstall cycle is a hand check (the harness cannot drive an installer);
+`installer/setup.iss`'s comments record the one thing it caught.
+
 ## What this is
 
 A native Windows Notepad project with no framework, no wrapper crate, and no
@@ -203,7 +227,11 @@ src/
     └── icon.rs       — the application icon: the resource ID and its load
 
 build.rs + res/app.rc + assets/   — the icon, as a resource compiled into
-                                    the exe by rc.exe (Windows SDK)
+                                    the exe by rc.exe (Windows SDK); and the
+                                    VERSIONINFO, generated from Cargo.toml so
+                                    FileVersion cannot drift from the package
+installer/setup.iss               — the Inno Setup script: per-user install,
+                                    Start menu, Open-with for .txt, clean uninstall
 tests/e2e.rs + tests/support/     — the e2e harness: drives the REAL window
                                     (typed input, dialogs, pixels, the
                                     clipboard, theme, single instance) as a

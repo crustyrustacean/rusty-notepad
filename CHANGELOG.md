@@ -5,6 +5,39 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
+## [0.10.0] - 2026-12-19
+
+The installer release. Rusty NotePad installs like any Windows app -
+Add/Remove Programs, Start menu, "Open with" for `.txt`, a clean
+uninstall - and the exe knows its own name and version.
+
+### Added
+
+- **An installer: `installer/setup.iss`** (Inno Setup 7). Per-user, no
+  UAC, into `%LocalAppData%\Programs`. Appears in Add/Remove Programs
+  with its icon, puts a shortcut in Start, registers an "Open with"
+  ProgID for `.txt` (offered, never forced - Windows guards the default
+  per user), and uninstalls without leaving a key. The version is read
+  **from the exe's own VERSIONINFO** by the preprocessor, so the installer
+  cannot disagree with the binary inside it. `tools/gate.ps1 -Installer`
+  compiles it; the install/uninstall cycle is a hand check, which found
+  `[PAIN] #57`: `uninsdeletekey` deletes the key it is on and nothing
+  above, so the flag belongs on the ProgID root, not `\command`.
+- **A VERSIONINFO resource, generated from Cargo.toml** (`9dd920a`).
+  The exe was anonymous - empty FileVersion, ProductName, CompanyName -
+  which Windows reads for the file's Properties, Task Manager, and Add/
+  Remove Programs. `build.rs` writes `OUT_DIR/version.rc` from
+  `CARGO_PKG_VERSION`; the two cannot drift. `[PAIN] #56`.
+- **The release carries both artifacts**: the `-setup.exe` and the bare
+  `.exe`.
+
+### Notes
+
+- Inno Setup 7 is **free for non-commercial use** (v6 was free for
+  everything). Fine for this project; recorded so it is a known choice.
+- The binaries are **not code-signed**; SmartScreen will say so. The
+  README's "Installing" section says what to expect.
+
 ## [0.9.1] - 2026-12-18
 
 A polish release: the e2e harness reads the way it runs. No change to

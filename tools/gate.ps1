@@ -21,6 +21,13 @@
 #   -SkipE2E      the fast path: steps 1-4 only. Before a commit, or when
 #                 the desktop is in a state the harness cannot drive
 #                 (locked - see the plan's rule 12).
+#   -Installer    also compile installer\setup.iss (Inno Setup 7, which
+#                 must be installed) into
+#                 target\release\rusty-notepad-<version>-setup.exe. Not
+#                 part of the default gate: it needs a tool the crate
+#                 does not, and the install/uninstall cycle is a hand
+#                 check - the harness cannot drive an installer. Run it
+#                 when cutting a release.
 #
 # The hook refuses a push when this fails. `git push --no-verify` overrides
 # it - that is git's own escape hatch, and it should stay visible rather
@@ -31,7 +38,8 @@
 # ---------------------------------------------------------------------------
 
 param(
-    [switch]$SkipE2E
+    [switch]$SkipE2E,
+    [switch]$Installer
 )
 $ErrorActionPreference = 'Stop'
 
@@ -61,6 +69,23 @@ try {
     exit 1
 }
 
+$setup = $null
+if ($Installer) {
+    Write-Host "`n=== installer (Inno Setup)" -ForegroundColor Cyan
+    $iscc = Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 7\ISCC.exe'
+    if (-not (Test-Path $iscc)) {
+        Write-Host "`nGATE FAILED at: installer (Inno Setup 7 not found at $iscc)" -ForegroundColor Red
+        exit 1
+    }
+    & $iscc installer\setup.iss | Select-Object -Last 2 | ForEach-Object { Write-Host "  $_" }
+    if ($LASTEXITCODE -ne 0) { Write-Host "`nGATE FAILED at: installer" -ForegroundColor Red; exit 1 }
+    $setup = (Get-ChildItem target\release\rusty-notepad-*-setup.exe | Sort-Object LastWriteTime | Select-Object -Last 1)
+}
+
 $size = [int]((Get-Item $exe).Length / 1024)
 Write-Host "`nGATE PASSED - $size KiB release binary." -ForegroundColor Green
+if ($setup) {
+    $ssize = [int]($setup.Length / 1024)
+    Write-Host "             + $($setup.Name) ($ssize KiB)." -ForegroundColor Green
+}
 exit 0
