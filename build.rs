@@ -1,3 +1,6 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
 // build.rs
 //
 // Embeds the application icon as a resource. Explorer shows the FIRST
@@ -67,6 +70,24 @@ fn write_version_rc() -> std::path::PathBuf {
         .collect();
     parts.resize(4, 0);
     let [major, minor, patch, build] = [parts[0], parts[1], parts[2], parts[3]];
+    let text = version_rc_text(&name, major, minor, patch, build, &suffix);
+    if let Err(reason) = std::fs::write(&out, &text) {
+        panic!("writing {}: {reason}", out.display());
+    }
+    out
+}
+
+/// The VERSIONINFO text, pure: everything that varies comes in as an
+/// argument; what does not (the product name, the copyright) is written
+/// here, once.
+fn version_rc_text(
+    name: &str,
+    major: u32,
+    minor: u32,
+    patch: u32,
+    build: u32,
+    suffix: &str,
+) -> String {
     // The display name: `rusty-notepad` -> `Rusty NotePad` is the one
     // place the crate name is not the product's; the binary's own
     // APP_NAME is the truth, and it is spelled here to match.
@@ -91,6 +112,7 @@ BEGIN
             VALUE "FileDescription",  "A native Windows notepad in Rust"
             VALUE "FileVersion",      "{major}.{minor}.{patch}.{build}"
             VALUE "InternalName",     "{name}"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 Jeff Mitchell. Mozilla Public License 2.0: https://mozilla.org/MPL/2.0/"
             VALUE "OriginalFilename", "{name}.exe"
             VALUE "ProductName",      "{product}"
             VALUE "ProductVersion",   "{major}.{minor}.{patch}{suffix}"
@@ -103,8 +125,5 @@ BEGIN
 END
 "#
     );
-    if let Err(reason) = std::fs::write(&out, &text) {
-        panic!("writing {}: {reason}", out.display());
-    }
-    out
+    text
 }

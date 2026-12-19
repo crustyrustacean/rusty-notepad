@@ -1,3 +1,6 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
 ;; installer/setup.iss - the Windows installer, compiled by Inno Setup 7.
 ;;
 ;;   iscc installer\setup.iss
@@ -43,6 +46,9 @@ VersionInfoVersion={#MyAppVersion}
 ; The installer's OWN version resource, from the same script.
 VersionInfoProductName={#MyAppName} Setup
 VersionInfoCompany={#MyAppPublisher}
+; The same line build.rs writes into the app's resource, so setup.exe's
+; Properties > Details and rusty-notepad.exe's say the same thing.
+VersionInfoCopyright=Copyright (c) 2026 Jeff Mitchell. Mozilla Public License 2.0
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes

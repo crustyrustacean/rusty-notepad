@@ -4,7 +4,7 @@ A native Windows Notepad in Rust. No framework, no wrapper crate, no web
 stack — the [`windows` crate](https://crates.io/crates/windows) and the
 Win32 API underneath, and nothing else.
 
-![Windows 10+](https://img.shields.io/badge/Windows-10%2B-0078D6) ![version](https://img.shields.io/badge/version-0.11.0-0078D6)
+![Windows 10+](https://img.shields.io/badge/Windows-10%2B-0078D6) ![version](https://img.shields.io/badge/version-0.11.0-0078D6) ![license](https://img.shields.io/badge/license-MPL--2.0-orange)
 
 ## Features
 
@@ -108,7 +108,11 @@ lives. Start there.
 
 ## License
 
-None yet. The code is published; no license grant has been chosen.
+[Mozilla Public License 2.0](LICENSE). Use it, modify it, ship it in
+anything — including a commercial, closed-source product — but changes
+to this project's own files stay open, under the same license. Every
+source file carries the notice; the exe carries it too, under
+Properties → Details → Legal copyright.
 
 ## Appendix: [PAIN] points minted here
 

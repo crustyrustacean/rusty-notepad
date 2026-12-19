@@ -209,6 +209,7 @@ gh release create vx.y.z --title "Rusty NotePad x.y.z" --verify-tag \
 | `src/app/` | The OS-blind state machine. `#![forbid(unsafe_code)]`. Pure functions: state in, `Effect` out. |
 | `src/win/` | The floor. The only tree that names `windows::Win32`. `airlock.rs` is the WndProc seam; `execute` is where an `Effect` becomes a call. |
 | `tests/e2e.rs` + `tests/support/` | The harness. `#[ignore]`d; drives `target/release`. One `App` per scenario. |
+| `tests/versioninfo.rs` | Windowless. Reads the built exe's VERSIONINFO back (`GetFileVersionInfoW`) - the license and version, as Properties > Details shows them. The pattern for any claim about the binary: read it off the binary. |
 | `tools/gate.ps1`, `.githooks/pre-push` | Sound, defined. One script, run by hand and by the hook. |
 | `installer/setup.iss` | Inno Setup 7. Needs `-Installer`, and the tool, which the crate does not have. |
 | `README.md` | The user-facing picture: features, install, usage, how it's built. The `[PAIN]` appendix is the only development material in it. |
