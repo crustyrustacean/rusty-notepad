@@ -10,10 +10,6 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::IDNO;
 
-/// The two command ids `copy_all` needs; `e2e::ids` is the contract table.
-const SELECT_ALL: u32 = 203;
-const COPY: u32 = 201;
-
 use super::win;
 
 /// What went wrong, in the harness's words.
@@ -235,7 +231,7 @@ impl App {
     /// produce it - the app strips control characters on the way in.
     pub fn copy_all(&self) -> Result<String> {
         self.sync();
-        self.command(SELECT_ALL);
+        self.command(rusty_notepad::app::Command::SelectAll.id());
         self.copy_selection(|_| true)
     }
 
@@ -247,7 +243,7 @@ impl App {
     pub fn copy_selection(&self, accept: impl Fn(&str) -> bool) -> Result<String> {
         const SENTINEL: &str = "\u{1}sentinel\u{1}";
         win::set_clipboard_text(SENTINEL)?;
-        self.command(COPY);
+        self.command(rusty_notepad::app::Command::Copy.id());
         wait_for("Copy to replace the sentinel", secs(5), || {
             let t = win::clipboard_text()?;
             (!t.is_empty() && t != SENTINEL && accept(&t)).then_some(t)

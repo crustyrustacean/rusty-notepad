@@ -26,13 +26,13 @@ impl Command {
             Command::FileNew => 100,
             Command::FileOpen => 101,
             Command::FileSave => 102,
-            Command::FileSaveAs => 104,
-            Command::Exit => 103,
+            Command::FileSaveAs => 103,
+            Command::Exit => 104,
             Command::Cut => 200,
             Command::Copy => 201,
             Command::Paste => 202,
             Command::PasteClean => 204,
-            Command::SelectAll => 203,
+            Command::SelectAll => 205,
             Command::About => 500,
         }
     }
@@ -42,13 +42,13 @@ impl Command {
             100 => Some(Command::FileNew),
             101 => Some(Command::FileOpen),
             102 => Some(Command::FileSave),
-            104 => Some(Command::FileSaveAs),
-            103 => Some(Command::Exit),
+            103 => Some(Command::FileSaveAs),
+            104 => Some(Command::Exit),
             200 => Some(Command::Cut),
             201 => Some(Command::Copy),
             202 => Some(Command::Paste),
             204 => Some(Command::PasteClean),
-            203 => Some(Command::SelectAll),
+            205 => Some(Command::SelectAll),
             500 => Some(Command::About),
             _ => None,
         }
@@ -201,7 +201,7 @@ mod tests {
         assert_eq!(Command::Cut.id(), 200);
         assert_eq!(Command::Copy.id(), 201);
         assert_eq!(Command::Paste.id(), 202);
-        assert_eq!(Command::SelectAll.id(), 203);
+        assert_eq!(Command::SelectAll.id(), 205);
         assert_eq!(Command::from_id(202), Some(Command::Paste));
         assert_eq!(Command::Paste.accel(), Some(('V', true, false)));
         assert_eq!(Command::Cut.accel(), Some(('X', true, false)));
@@ -211,9 +211,9 @@ mod tests {
         assert_eq!(Command::About.accel(), None);
         // Save As has its shortcut: Notepad's own, and the one every
         // Windows editor shares.
-        assert_eq!(Command::FileSaveAs.id(), 104);
+        assert_eq!(Command::FileSaveAs.id(), 103);
         assert_eq!(Command::FileSaveAs.accel(), Some(('S', true, true)));
-        assert_eq!(Command::from_id(104), Some(Command::FileSaveAs));
+        assert_eq!(Command::from_id(103), Some(Command::FileSaveAs));
     }
 
     #[test]
@@ -248,6 +248,65 @@ mod tests {
         assert_ne!(Command::FileSave.id(), Command::FileSaveAs.id());
     }
 
+    /// Every shortcut, spelled as the INTENT - not derived from the
+    /// same data the floor builds the menu from. (The e2e scenario
+    /// compares the window's hint against `accel()`, so a wrong
+    /// `accel()` moves both sides together and passes: proven by a
+    /// sabotage that took Shift off Paste Clean and went green.) The
+    /// truth is written here, as literals, and `accel()` is checked
+    /// against it.
+    #[test]
+    fn shortcuts_are_the_intended_keys() {
+        let intended: &[(Command, (char, bool, bool))] = &[
+            (Command::FileSaveAs, ('S', true, true)),
+            (Command::Cut, ('X', true, false)),
+            (Command::Copy, ('C', true, false)),
+            (Command::Paste, ('V', true, false)),
+            (Command::PasteClean, ('V', true, true)),
+            (Command::SelectAll, ('A', true, false)),
+        ];
+        for (command, keys) in intended {
+            assert_eq!(command.accel(), Some(*keys), "{command:?}");
+        }
+        // And nothing else has one: a shortcut that appears without
+        // being intended is a collision waiting for a key.
+        for command in Command::ALL {
+            if !intended.iter().any(|(c, _)| *c == *command) {
+                assert_eq!(
+                    command.accel(),
+                    None,
+                    "{command:?} has a shortcut nobody intended"
+                );
+            }
+        }
+    }
+
+    /// Ids ascend with menu position, within every menu - so Exit is
+    /// the last File id, and a row inserted "where there was a gap"
+    /// cannot hide. (Save As once took 104 because Exit had 103, and
+    /// the File menu read 100, 101, 102, 104, 103.) The numbers
+    /// themselves are contract, not meaning; their ORDER is what a
+    /// reader expects.
+    #[test]
+    fn ids_ascending_in_menu_order() {
+        for top in MENU {
+            let mut last = 0u32;
+            for item in top.items {
+                if let Some(command) = item.command {
+                    assert!(
+                        command.id() > last,
+                        "{}: {} has id {} after {}",
+                        top.label,
+                        item.label,
+                        command.id(),
+                        last
+                    );
+                    last = command.id();
+                }
+            }
+        }
+    }
+
     /// The accelerator table is built from this metadata; these ids and
     /// keys must stay in step with the menu.
     #[test]
@@ -261,6 +320,7 @@ mod tests {
     fn paste_clean_is_ctrl_shift_v() {
         assert_eq!(Command::PasteClean.accel(), Some(('V', true, true)));
         assert_eq!(Command::PasteClean.id(), 204);
+        assert_eq!(Command::SelectAll.id(), 205);
     }
 
     /// tools/smoke.ps1 posts WM_COMMAND with these numbers, taken from its
@@ -273,13 +333,13 @@ mod tests {
             (Command::FileNew, 100),
             (Command::FileOpen, 101),
             (Command::FileSave, 102),
-            (Command::FileSaveAs, 104),
-            (Command::Exit, 103),
+            (Command::FileSaveAs, 103),
+            (Command::Exit, 104),
             (Command::Cut, 200),
             (Command::Copy, 201),
             (Command::Paste, 202),
-            (Command::SelectAll, 203),
             (Command::PasteClean, 204),
+            (Command::SelectAll, 205),
             (Command::About, 500),
         ];
         for (command, id) in smoke_table {

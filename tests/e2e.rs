@@ -20,27 +20,12 @@
 #[macro_use]
 mod support;
 
+use rusty_notepad::app::Command;
 use support::win::{self, set_clipboard_text};
 use support::{App, secs, wait_for};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_END, VK_UP};
 use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDNO};
-
-/// Command ids, mirroring `app::Command::id()`. One place; the app's
-/// `menu_ids_match_command_ids` test is the other half of this contract.
-#[allow(dead_code)] // a contract table: rows are used as scenarios land
-mod ids {
-    pub const FILE_NEW: u32 = 100;
-    pub const FILE_OPEN: u32 = 101;
-    pub const FILE_SAVE: u32 = 102;
-    pub const FILE_SAVE_AS: u32 = 104;
-    pub const EXIT: u32 = 103;
-    pub const ABOUT: u32 = 400;
-    pub const COPY: u32 = 201;
-    pub const PASTE: u32 = 202;
-    pub const SELECT_ALL: u32 = 203;
-    pub const PASTE_CLEAN: u32 = 204;
-}
 
 const DASH: char = '\u{2014}';
 
@@ -75,7 +60,7 @@ fn launch_and_title_scenario() -> support::Result<()> {
     );
 
     // File > New on a dirty document must ASK - a dialog, not a silent clear.
-    app.command(ids::FILE_NEW);
+    app.command(Command::FileNew.id());
     let dialog = app.expect_dialog("New on a dirty document to ask")?;
     check!(
         "the question is the triad (Yes / No / Cancel)",
@@ -141,23 +126,29 @@ fn menu_matches_the_data() {
             for (row, item) in top.rows.iter().zip(want.items) {
                 match item.command {
                     None => check!(
-                        "{}: a separator where declared",
+                        "a separator is carried where declared",
                         row.separator,
-                        "{}",
-                        top.label
+                        "{} > {}",
+                        top.label,
+                        item.label
                     ),
                     Some(command) => {
                         check!(
-                            "{} > {} is row id {}",
+                            "the row carries its command's id",
                             !row.separator && row.id == command.id(),
-                            "carried id {}{}",
+                            "{} > {}: carried id {}{}, declared {}",
+                            top.label,
+                            row.text,
                             row.id,
-                            if row.separator { ", a separator" } else { "" }
+                            if row.separator { ", a separator" } else { "" },
+                            command.id()
                         );
                         check!(
-                            "{} > {} carries its label",
+                            "the row carries its label",
                             row.text == item.label.replace('&', ""),
-                            "carried {:?}, declared {:?}",
+                            "{} > {:?}: carried {:?}, declared {:?}",
+                            top.label,
+                            row.text,
                             row.text,
                             item.label
                         );
@@ -166,9 +157,11 @@ fn menu_matches_the_data() {
                         let want_hint =
                             command.accel().map(|(k, c, s)| win::shortcut_text(k, c, s));
                         check!(
-                            "{} > {} carries its shortcut hint",
+                            "the row carries its shortcut hint",
                             row.hint == want_hint,
-                            "carried {:?}, declared {:?}",
+                            "{} > {}: carried {:?}, declared {:?}",
+                            top.label,
+                            row.text,
                             row.hint,
                             want_hint
                         );
@@ -309,7 +302,7 @@ fn save_and_open() {
         app.type_text("saved by the harness");
         app.wait_dirty()?;
 
-        app.command(ids::FILE_SAVE); // FileSave
+        app.command(Command::FileSave.id()); // FileSave
         let (dialog, edit) = app.expect_file_dialog("the Save As dialog")?;
         win::file_dialog_answer(dialog, edit, name)?;
         wait_for("the file to be written", secs(5), || {
@@ -380,7 +373,7 @@ fn save_as_renames() {
             app.title()
         );
 
-        app.command(ids::FILE_SAVE_AS);
+        app.command(Command::FileSaveAs.id());
         let (dialog, edit) = app.expect_file_dialog("the Save As dialog on a named document")?;
         check!(
             "the file box offers the current name, not a blank",
@@ -413,7 +406,7 @@ fn save_as_renames() {
         // document has its caret at the start, so the edit lands there.)
         app.type_text("!");
         app.wait_dirty()?;
-        app.command(ids::FILE_SAVE);
+        app.command(Command::FileSave.id());
         app.wait_clean()?;
         wait_for("the edit to reach the new file", secs(5), || {
             (std::fs::read_to_string(&new).ok().as_deref() == Some("!first home")).then_some(())
@@ -441,7 +434,7 @@ fn copy_paste() {
 
         // Paste appends: the selection is still "abc", so it is replaced.
         set_clipboard_text("XYZ")?;
-        app.command(ids::PASTE);
+        app.command(Command::Paste.id());
         app.sync(); // the paste has read the clipboard; the document is XYZ
         let doc = app.copy_all()?;
         check!(
@@ -462,7 +455,7 @@ fn copy_paste() {
         // returns from inside the box, before it is visible. A negative
         // needs time; this is the one sleep in the harness that is
         // ABOUT time, not standing in for a condition.
-        app.command(ids::COPY);
+        app.command(Command::Copy.id());
         app.sync();
         std::thread::sleep(std::time::Duration::from_millis(300));
         check!(
@@ -487,7 +480,7 @@ fn paste_clean() {
     support::run("paste clean", || {
         let mut app = App::launch(&[])?;
         set_clipboard_text("\u{201C}Hi\u{201D} \u{2014} \u{2019}till\u{2026}")?;
-        app.command(ids::PASTE_CLEAN);
+        app.command(Command::PasteClean.id());
         app.wait_dirty()?;
         let doc = app.copy_all()?;
         check!(
