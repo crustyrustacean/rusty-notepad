@@ -1,9 +1,20 @@
 //! End-to-end: the real window, driven from outside the process.
 //!
-//! `#[ignore]`d by default - it needs a visible desktop and takes half
-//! a minute. The gate runs it: `cargo test --test e2e -- --ignored`.
-//! Each `#[test]` is one scenario; each scenario is a sequence of
+//! `#[ignore]`d by default - it needs a visible, UNLOCKED desktop (a
+//! locked one composites nothing; every pixel check reads black). The
+//! gate runs it: `cargo test --test e2e -- --ignored`. Eleven scenarios,
+//! ~8 s. Each `#[test]` is one scenario; each scenario is a sequence of
 //! `check!`s, and every wait names what it is waiting for.
+//!
+//! The plumbing is `support/`: `app` (one `App` per scenario, and
+//! `wait_for`), `win` (the typed Win32 calls, and `Bitmap`'s pixel
+//! vocabulary), `theme` (the registry, and the guard that restores it).
+//! Every scenario here was written red-first against a sabotaged app;
+//! the plan, with each lesson as a numbered rule, is
+//! `.plans/rust-harness/plan.md`.
+//!
+//! `RUSTY_REPEAT=N` runs every scenario N times and reports each
+//! attempt - a timing claim is N of N, written down.
 #![cfg(windows)]
 
 #[macro_use]
