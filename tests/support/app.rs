@@ -10,6 +10,10 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::IDNO;
 
+/// The two command ids `copy_all` needs; `e2e::ids` is the contract table.
+const SELECT_ALL: u32 = 203;
+const COPY: u32 = 201;
+
 use super::win;
 
 /// What went wrong, in the harness's words.
@@ -150,6 +154,40 @@ impl App {
 
     pub fn title(&self) -> String {
         win::text(self.hwnd)
+    }
+
+    /// The document's own account of itself: put a sentinel on the
+    /// clipboard, Select All, Copy, wait until the clipboard is NO
+    /// LONGER the sentinel, and return what it holds. The sentinel is
+    /// the point (the false green in 01d3c55): the clipboard is global
+    /// and outlives every scenario, so "wait until it changed" can only
+    /// be asked against a value this call put there. No document can
+    /// produce it - the app strips control characters on the way in.
+    pub fn copy_all(&self) -> Result<String> {
+        self.sync();
+        self.command(SELECT_ALL);
+        self.copy_selection(|_| true)
+    }
+
+    /// The current selection, as Copy carries it - WITHOUT Select All.
+    /// `accept` is what the caller expects of it; the wait ends when the
+    /// clipboard holds something that passes and is not the sentinel.
+    /// With nothing selected, Copy is silent and this times out: that is
+    /// the scenario's finding, not a harness bug.
+    pub fn copy_selection(&self, accept: impl Fn(&str) -> bool) -> Result<String> {
+        const SENTINEL: &str = "\u{1}sentinel\u{1}";
+        win::set_clipboard_text(SENTINEL)?;
+        self.command(COPY);
+        wait_for("Copy to replace the sentinel", secs(5), || {
+            let t = win::clipboard_text()?;
+            (!t.is_empty() && t != SENTINEL && accept(&t)).then_some(t)
+        })
+    }
+
+    /// Block until the app has handled everything the harness has posted
+    /// so far. A fence, not a sleep - see `win::fence`.
+    pub fn sync(&self) {
+        win::fence(self.hwnd);
     }
 
     /// Wait until the title carries the dirty flag. Six scenarios were

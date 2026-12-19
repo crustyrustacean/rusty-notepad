@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID,
     GetWindowThreadProcessId, IDCANCEL, IDNO, IDOK, IDYES, IsWindow, IsWindowVisible, PostMessageW,
     SendMessageW, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_SETTEXT,
+    WM_MOUSEMOVE, WM_NULL, WM_SETTEXT,
 };
 
 /// Once per process, before any window call: per-monitor-v2, the same as
@@ -96,6 +96,17 @@ pub fn post(h: HWND, msg: u32, w: usize, l: isize) {
     // SAFETY: PostMessageW to any HWND; failure (a dead window) is fine.
     unsafe {
         let _ = PostMessageW(Some(h), msg, WPARAM(w), LPARAM(l));
+    }
+}
+
+/// Block until the app has processed every message queued before this
+/// call. `SendMessage(WM_NULL)` is synchronous: it returns only after
+/// the target's message loop has handled everything ahead of it. The
+/// harness's one "wait for time" that is not a sleep - it is a fence.
+pub fn fence(h: HWND) {
+    // SAFETY: WM_NULL is a no-op message; the call is defined for any HWND.
+    unsafe {
+        let _ = SendMessageW(h, WM_NULL, None, None);
     }
 }
 

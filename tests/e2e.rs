@@ -242,28 +242,20 @@ fn save_and_open() {
 fn copy_paste() {
     support::run("copy paste", || {
         let app = App::launch(&[])?;
-        set_clipboard_text("")?;
         app.type_text("abc");
-        app.command(ids::SELECT_ALL);
-        app.command(ids::COPY);
-        wait_for("Copy to reach the clipboard", secs(5), || {
-            let t = win::clipboard_text();
-            (t.as_deref() == Some("abc")).then_some(())
-        })?;
+        let copied = app.copy_all()?;
+        check!("Copy carries the selection", copied == "abc", "{copied:?}");
 
         // Paste appends: the selection is still "abc", so it is replaced.
         set_clipboard_text("XYZ")?;
         app.command(ids::PASTE);
-        wait_for("the document to show the paste", secs(5), || {
-            let t = win::clipboard_text();
-            (t.as_deref() == Some("XYZ")).then_some(())
-        })?;
-        // The document now reads XYZ: Select All + Copy proves it.
-        app.command(ids::SELECT_ALL);
-        app.command(ids::COPY);
-        wait_for("the document to read XYZ", secs(5), || {
-            (win::clipboard_text().as_deref() == Some("XYZ")).then_some(())
-        })?;
+        app.sync(); // the paste has read the clipboard; the document is XYZ
+        let doc = app.copy_all()?;
+        check!(
+            "Paste replaced the selection with the clipboard's text",
+            doc == "XYZ",
+            "{doc:?}"
+        );
 
         // Copy with nothing selected: silent. No box appears, the
         // clipboard keeps its text. A fresh app, so the document is
@@ -297,12 +289,12 @@ fn paste_clean() {
         set_clipboard_text("\u{201C}Hi\u{201D} \u{2014} \u{2019}till\u{2026}")?;
         app.command(ids::PASTE_CLEAN);
         app.wait_dirty()?;
-        app.command(ids::SELECT_ALL);
-        app.command(ids::COPY);
-        wait_for("Copy to carry the cleaned text", secs(5), || {
-            let t = win::clipboard_text();
-            (t.as_deref() == Some("\"Hi\" - 'till...")).then_some(())
-        })?;
+        let doc = app.copy_all()?;
+        check!(
+            "Paste Clean ran the text through clean_text",
+            doc == "\"Hi\" - 'till...",
+            "{doc:?}"
+        );
         app.discard_and_close()?;
         Ok(())
     });
@@ -316,7 +308,6 @@ fn selection_highlight() {
     support::run("selection highlight", || {
         // The clipboard is global and persists across scenarios: start from
         // empty, so a stale Copy from an earlier run cannot satisfy a wait.
-        set_clipboard_text("")?;
         let mut app = App::launch(&[])?;
         let scale = win::dpi(app.hwnd) as f32 / 96.0;
         app.type_text("the quick brown fox jumps over the lazy dog");
@@ -352,15 +343,11 @@ fn selection_highlight() {
             (n > 500).then_some(n)
         })?;
 
-        app.command(ids::COPY);
         let line = "the quick brown fox jumps over the lazy dog";
-        let sel = wait_for("Copy to carry a prefix of the line", secs(5), || {
-            let t = win::clipboard_text()?;
-            (line.starts_with(&t) && !t.is_empty() && t.len() < line.len()).then_some(t)
-        })?;
+        let sel = app.copy_selection(|t| line.starts_with(t) && t.len() < line.len())?;
         check!(
             "the selection is a prefix of the line",
-            line.starts_with(&sel),
+            !sel.is_empty(),
             "{sel:?}"
         );
         app.discard_and_close()?;
@@ -403,7 +390,6 @@ fn b_w(app: &App) -> i32 {
 #[ignore]
 fn click_places_caret() {
     support::run("click places caret", || {
-        set_clipboard_text("")?;
         let mut app = App::launch(&[])?;
         let line = "abcdefghij0123456789ABCDEFGHIJ";
         app.type_text(line);
@@ -429,12 +415,7 @@ fn click_places_caret() {
         win::click(app.hwnd, cx, cy);
         app.type_text("|");
 
-        app.command(ids::SELECT_ALL);
-        app.command(ids::COPY);
-        let doc = wait_for("Copy to carry the document", secs(5), || {
-            let t = win::clipboard_text()?;
-            (t.contains('|') && t.len() == line.len() + 1).then_some(t)
-        })?;
+        let doc = app.copy_all()?;
         let at = doc.find('|').unwrap_or(usize::MAX);
         check!(
             "the caret landed inside the line",
