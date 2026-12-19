@@ -242,6 +242,19 @@ pub struct Bitmap {
     pub px: Vec<u8>,
 }
 
+/// Two colours within 4 per channel: the same colour, as a capture
+/// reads it (anti-aliasing aside, a solid fill is exact; this allows
+/// the capture's rounding).
+pub fn near(a: (u8, u8, u8), b: (u8, u8, u8)) -> bool {
+    a.0.abs_diff(b.0) <= 4 && a.1.abs_diff(b.1) <= 4 && a.2.abs_diff(b.2) <= 4
+}
+
+/// A colour's total brightness, for "is this the text ink or the thing
+/// behind it" - text is the extreme away from the paper.
+fn brightness(c: (u8, u8, u8)) -> u32 {
+    c.0 as u32 + c.1 as u32 + c.2 as u32
+}
+
 impl Bitmap {
     pub fn rgb(&self, x: i32, y: i32) -> (u8, u8, u8) {
         let i = ((y as usize) * (self.w as usize) + x as usize) * 4;
@@ -293,6 +306,26 @@ impl Bitmap {
             }
         }
         b
+    }
+
+    /// Pixels in `r` that are drawn but are NOT text: far enough from
+    /// `paper` to be something, and not the extreme brightness that
+    /// text ink is. The selection highlight, blended over the paper,
+    /// lands in between. (`is_ink` would count it as ink - and does,
+    /// which is why a drag's highlight is counted here instead.)
+    pub fn count_foreign(&self, r: RECT, paper: (u8, u8, u8)) -> usize {
+        let paper_bright = brightness(paper);
+        let mut n = 0;
+        for y in r.top.max(0)..r.bottom.min(self.h) {
+            for x in r.left.max(0)..r.right.min(self.w) {
+                let c = self.rgb(x, y);
+                let is_text = brightness(c).abs_diff(paper_bright) > 300;
+                if self.is_ink(x, y, paper) && !is_text {
+                    n += 1;
+                }
+            }
+        }
+        n
     }
 
     /// Write a 24-bit BMP by hand - no image crate in the harness. For a

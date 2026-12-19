@@ -326,7 +326,8 @@ fn selection_highlight() {
         // of the window. Line 1's centre is roughly margin + half a line.
         let y = ((8.0 + 10.0) * scale) as i32;
         let x0 = (8.0 * scale) as i32;
-        let x1 = (b_w(&app) / 3).max(x0 + 40);
+        let cr = app.client_rect();
+        let x1 = ((cr.right - cr.left) / 3).max(x0 + 40);
         win::drag(app.hwnd, x0, y, x1, y, 8);
 
         wait_for("the selection highlight to be painted", secs(5), || {
@@ -335,7 +336,15 @@ fn selection_highlight() {
             // The app blends the highlight over the paper (alpha), so the
             // painted colour is NOT GetSysColor's; assert a large region
             // that is neither paper nor text-ink appeared on the first line.
-            let n = foreign_pixels(&b, 0, (30.0 * scale) as i32, paper);
+            let n = b.count_foreign(
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: b.w,
+                    bottom: (30.0 * scale) as i32,
+                },
+                paper,
+            );
             (n > 500).then_some(n)
         })?;
 
@@ -348,35 +357,6 @@ fn selection_highlight() {
         app.discard_and_close()?;
         Ok(())
     });
-}
-
-/// Pixels in rows `y0..y1` that are neither `paper` nor text ink (ink
-/// being the few-percent darkest pixels on a light theme / brightest on
-/// a dark one). The selection highlight, blended, lands in between.
-fn foreign_pixels(b: &win::Bitmap, y0: i32, y1: i32, paper: (u8, u8, u8)) -> usize {
-    let mut n = 0;
-    for y in y0..y1.min(b.h) {
-        for x in 0..b.w {
-            let c = b.rgb(x, y);
-            let d = (c.0 as i32 - paper.0 as i32).abs()
-                + (c.1 as i32 - paper.1 as i32).abs()
-                + (c.2 as i32 - paper.2 as i32).abs();
-            let bright = c.0 as u32 + c.1 as u32 + c.2 as u32;
-            let paper_bright = paper.0 as u32 + paper.1 as u32 + paper.2 as u32;
-            // Neither paper (d small) nor text (text is the extreme away
-            // from paper in brightness, within ~40 of max contrast).
-            let is_text = bright.abs_diff(paper_bright) > 300;
-            if d > 60 && !is_text {
-                n += 1;
-            }
-        }
-    }
-    n
-}
-
-fn b_w(app: &App) -> i32 {
-    let r = app.client_rect();
-    r.right - r.left
 }
 
 /// A click places the caret: a character typed afterwards lands where
@@ -486,9 +466,7 @@ fn status_bar() {
         let palette = app.require_palette()?;
         let paper = (palette.paper.0, palette.paper.1, palette.paper.2);
         let strip = (palette.status.0, palette.status.1, palette.status.2);
-        let near = |a: (u8, u8, u8), b: (u8, u8, u8)| {
-            a.0.abs_diff(b.0) <= 4 && a.1.abs_diff(b.1) <= 4 && a.2.abs_diff(b.2) <= 4
-        };
+        use win::near;
 
         // Ink in the strip's left third: the panes are drawn. Counted,
         // not read: the pane text is not pixel-readable, so this is the
