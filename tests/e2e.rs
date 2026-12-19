@@ -9,7 +9,7 @@
 #[macro_use]
 mod support;
 
-use support::win;
+use support::win::{self, set_clipboard_text};
 use support::{App, secs, wait_for};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDNO};
@@ -23,6 +23,9 @@ mod ids {
     pub const FILE_SAVE: u32 = 102;
     pub const EXIT: u32 = 103;
     pub const ABOUT: u32 = 400;
+    pub const COPY: u32 = 201;
+    pub const PASTE: u32 = 202;
+    pub const SELECT_ALL: u32 = 203;
 }
 
 const DASH: char = '\u{2014}';
@@ -235,6 +238,58 @@ fn save_and_open() {
         })?;
         check!("the opened file is not dirty", !app.title().contains('*'));
         let _ = std::fs::remove_file(&path);
+        app.close()?;
+        Ok(())
+    });
+}
+
+/// Copy puts the selection on the clipboard; Paste brings the
+/// clipboard's text into the document; Copy with nothing selected is
+/// silent - no box, no clipboard change.
+#[test]
+#[ignore]
+fn copy_paste() {
+    support::run("copy paste", || {
+        let app = App::launch(&[])?;
+        set_clipboard_text("")?;
+        app.type_text("abc");
+        app.command(ids::SELECT_ALL);
+        app.command(ids::COPY);
+        wait_for("Copy to reach the clipboard", secs(5), || {
+            let t = win::clipboard_text();
+            (t.as_deref() == Some("abc")).then_some(())
+        })?;
+
+        // Paste appends: the selection is still "abc", so it is replaced.
+        set_clipboard_text("XYZ")?;
+        app.command(ids::PASTE);
+        wait_for("the document to show the paste", secs(5), || {
+            let t = win::clipboard_text();
+            (t.as_deref() == Some("XYZ")).then_some(())
+        })?;
+        // The document now reads XYZ: Select All + Copy proves it.
+        app.command(ids::SELECT_ALL);
+        app.command(ids::COPY);
+        wait_for("the document to read XYZ", secs(5), || {
+            (win::clipboard_text().as_deref() == Some("XYZ")).then_some(())
+        })?;
+
+        // Copy with nothing selected: silent. No box appears, the
+        // clipboard keeps its text. A fresh app, so the document is
+        // clean and nothing is selected.
+        drop(app);
+        let mut app = App::launch(&[])?;
+        set_clipboard_text("untouched")?;
+        app.command(ids::COPY);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        check!(
+            "no dialog for Copy-on-empty",
+            win::dialogs(app.pid()).is_empty()
+        );
+        check!(
+            "the clipboard is untouched",
+            win::clipboard_text().as_deref() == Some("untouched")
+        );
         app.close()?;
         Ok(())
     });

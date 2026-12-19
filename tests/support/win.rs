@@ -6,7 +6,7 @@
 
 #![allow(unsafe_code)]
 
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::CoInitializeEx;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
@@ -415,6 +415,74 @@ unsafe extern "system" fn cb_dump(c: HWND, _l: LPARAM) -> windows::core::BOOL {
         let text = text(c);
         eprintln!("PROBE   id={id:#06x} class={class:?} text={text:?}");
         true.into()
+    }
+}
+
+// ---- clipboard -------------------------------------------------------------
+
+/// The clipboard's text, if it has any: CF_UNICODETEXT, copied out while
+/// the clipboard is open (the handle is valid only that long).
+pub fn clipboard_text() -> Option<String> {
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    };
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    // SAFETY: opened, read, closed in this scope; the handle is locked,
+    // copied, and unlocked before `CloseClipboard`.
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let out = (|| {
+            IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).ok()?;
+            let handle = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
+            let src = GlobalLock(HGLOBAL(handle.0)) as *const u16;
+            if src.is_null() {
+                return None;
+            }
+            let max = GlobalSize(HGLOBAL(handle.0)) / 2;
+            let units = (0..max).find(|&i| *src.add(i) == 0).unwrap_or(max);
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(src, units));
+            let _ = GlobalUnlock(HGLOBAL(handle.0));
+            Some(text)
+        })();
+        let _ = CloseClipboard();
+        out
+    }
+}
+
+/// Puts `text` on the clipboard as CF_UNICODETEXT; the system owns the
+/// memory from then on. Mirrors the app's own `clipboard::set_text`.
+pub fn set_clipboard_text(text: &str) -> super::app::Result<()> {
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    wide.push(0);
+    // SAFETY: as the app's `set_text`: the block is allocated, filled,
+    // unlocked, and handed to `SetClipboardData`, which owns it on
+    // success; on failure it is freed here.
+    unsafe {
+        OpenClipboard(None)
+            .map(|_| ())
+            .map_err(|e| super::app::Failure(format!("OpenClipboard: {e}")))?;
+        let result = (|| {
+            EmptyClipboard().ok()?;
+            let memory = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2).ok()?;
+            let dst = GlobalLock(memory);
+            if dst.is_null() {
+                let _ = GlobalFree(Some(memory));
+                return None;
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), dst as *mut u16, wide.len());
+            let _ = GlobalUnlock(memory);
+            SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(memory.0)))
+                .ok()
+                .map(|_| ())
+        })();
+        let _ = CloseClipboard();
+        result.ok_or_else(|| super::app::Failure("the clipboard refused the text".into()))
     }
 }
 
