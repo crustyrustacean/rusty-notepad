@@ -311,20 +311,7 @@ fn selection_highlight() {
         let mut app = App::launch(&[])?;
         let scale = win::dpi(app.hwnd) as f32 / 96.0;
         app.type_text("the quick brown fox jumps over the lazy dog");
-        wait_for("the text to be painted", secs(5), || {
-            let b = win::capture(app.hwnd).ok()?;
-            let paper = b.rgb(b.w / 2, b.h / 2);
-            b.ink_bbox(
-                RECT {
-                    left: 0,
-                    top: 0,
-                    right: b.w,
-                    bottom: b.h / 2,
-                },
-                paper,
-            )
-            .map(|_| ())
-        })?;
+        app.text_bbox()?;
 
         // Drag along the first line from the left margin to the middle
         // of the window. Line 1's centre is roughly margin + half a line.
@@ -394,20 +381,7 @@ fn click_places_caret() {
         let line = "abcdefghij0123456789ABCDEFGHIJ";
         app.type_text(line);
         // The text's bounding box, from a capture: where the glyphs are.
-        let bbox = wait_for("the text to be painted", secs(5), || {
-            let b = win::capture(app.hwnd).ok()?;
-            let paper = b.rgb(b.w / 2, b.h / 2);
-            let r = b.ink_bbox(
-                RECT {
-                    left: 0,
-                    top: 0,
-                    right: b.w,
-                    bottom: b.h / 2,
-                },
-                paper,
-            )?;
-            (r.right - r.left > 100).then_some(r)
-        })?;
+        let bbox = app.text_bbox()?;
 
         // Click the horizontal centre of the glyphs, on the line's centre.
         let cx = (bbox.left + bbox.right) / 2;

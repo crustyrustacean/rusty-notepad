@@ -190,6 +190,27 @@ impl App {
         win::fence(self.hwnd);
     }
 
+    /// Wait until text is painted on the first line, and return the
+    /// bounding box of its glyphs, in client pixels. The paper is read
+    /// from the centre of the window - blank, in every scenario that
+    /// calls this - and ink is whatever is far enough from it.
+    pub fn text_bbox(&self) -> Result<windows::Win32::Foundation::RECT> {
+        wait_for("text to be painted on the first line", secs(5), || {
+            let b = win::capture(self.hwnd).ok()?;
+            let paper = b.rgb(b.w / 2, b.h / 2);
+            let r = b.ink_bbox(
+                windows::Win32::Foundation::RECT {
+                    left: 0,
+                    top: 0,
+                    right: b.w,
+                    bottom: b.h / 2,
+                },
+                paper,
+            )?;
+            (r.right - r.left > 100).then_some(r)
+        })
+    }
+
     /// Wait until the title carries the dirty flag. Six scenarios were
     /// each spelling this; the flag is the app's own account.
     pub fn wait_dirty(&self) -> Result<()> {
