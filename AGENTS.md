@@ -1,7 +1,8 @@
 # AGENTS.md
 
 How work gets done here, for an agent - human or otherwise - picking the
-project up cold. The map of the code is the README ("Architecture"); the
+project up cold. The user-facing README is the picture ("How it's built");
+the map of every module is "What is where", below; the
 and the rules the e2e harness was built on are in its plan file (see
 *What is where*). This file is the one thing neither states: **the order
 things happen in.**
@@ -67,16 +68,18 @@ comment" is how a stale comment ships.
   (id, shortcut, menu row), becomes an `Effect` in `app/mod.rs`, and the
   floor (`win/airlock.rs`) only executes it. If the app layer cannot
   *state* the behaviour as a pure function with a unit test, the design
-  is not finished. The layering rule is in the README; the short form:
-  `app` never names a window, `win` never words a message.
+  is not finished. The layering rule: `app` decides, `win` acts, and the
+  compiler holds the line (`#![forbid(unsafe_code)]` in `app/`). The short
+  form: `app` never names a window, `win` never words a message.
 - **The conventions are lints.** `undocumented_unsafe_blocks` and
   `panic_in_result_fn` are errors; `unwrap_used` and `expect_used` are
   warnings the gate makes fatal. Every `unsafe` block says why it is
   sound, at the block. A new `[PAIN] n` gets the next number and is
   written at the exact line that hurt. The numbering is shared with
-  `win32-boilerplate`; its README holds the table, and this repo's
-  comments cite it - so take `max(both repos' highest) + 1`, never
-  `+1` from what the file you are editing happens to mention.
+  `win32-boilerplate`: its README tables #1-#51, this repo's appendix
+  (README, "Appendix: [PAIN] points") tables #53-#58, and the comments
+  cite them - so take `max(both repos' highest) + 1`, never `+1` from
+  what the file you are editing happens to mention. Today that is #59.
 
 ### 2. Gate it
 
@@ -159,8 +162,8 @@ ships and is mentioned afterwards. The questions to ask, every time:
   `const fn`), not through a hand-mirrored table that can drift.
 - Do the comments still tell the truth? A comment that says "no Save As
   dialog yet" next to a Save As dialog is worse than none.
-- README, CHANGELOG, the scenario count, the roadmap tick. A reader
-  who trusts the README and finds it stale trusts nothing after.
+- README, CHANGELOG, the scenario count, "What is next" below. A reader
+  who trusts a doc and finds it stale trusts nothing after.
 
 Polish changes code, so it **goes around the loop again**: gate, then
 the soak sees the polished build, not the pre-polish one. This is the
@@ -208,7 +211,7 @@ gh release create vx.y.z --title "Rusty NotePad x.y.z" --verify-tag \
 | `tests/e2e.rs` + `tests/support/` | The harness. `#[ignore]`d; drives `target/release`. One `App` per scenario. |
 | `tools/gate.ps1`, `.githooks/pre-push` | Sound, defined. One script, run by hand and by the hook. |
 | `installer/setup.iss` | Inno Setup 7. Needs `-Installer`, and the tool, which the crate does not have. |
-| `README.md` | Architecture, roadmap, the `[PAIN]` list's home repo, provenance. |
+| `README.md` | The user-facing picture: features, install, usage, how it's built. The `[PAIN]` appendix is the only development material in it. |
 | `CHANGELOG.md` | Keep a Changelog. Versions follow the tag. |
 | `.plans/` | Session plans, untracked (`.gitignore`) - so nothing in the tracked docs may be the only pointer to them. `.plans/rust-harness/plan.md` is the harness's full design, 13 numbered rules; the six that a change trips over are in *Harness, in one screen*, below, and that section is the tracked home. |
 
@@ -237,6 +240,23 @@ goes here, in one line, and nowhere else twice.
 - **Run against the current binary.** The harness drives
   `target/release`; a restored `src/` beside a stale exe is a sabotage
   still running. Gate it, or `cargo build --release`, first.
+
+## What is next
+
+The README's "Not yet" line is the user-facing version; this is the
+working one. In the order the need will be felt:
+
+- **Undo/redo.** The next editing primitive; every caret move already
+  goes through one `move_caret(to, extend)`, which is where the history
+  hook goes.
+- **A scrollbar control, and horizontal scroll** (nothing to scroll
+  horizontally until text stops wrapping).
+- **An HTTP fetcher** — the server-knowledge bridge: an async runtime,
+  an event bridge over the message pump, the UI thread never blocking.
+  The smallest app that demonstrates the whole circle.
+- **Backport the Rust harness to `win32-boilerplate`.** Owed since the
+  harness plan's rule 6; its `tests/smoke.rs` is a network test, not
+  the window harness. A session of its own.
 
 ## For an AI agent, specifically
 
