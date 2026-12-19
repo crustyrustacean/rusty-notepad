@@ -53,9 +53,7 @@ fn launch_and_title_scenario() -> support::Result<()> {
     );
 
     app.type_text("hello");
-    wait_for("typing to dirty the title", secs(5), || {
-        app.title().starts_with('*').then_some(())
-    })?;
+    app.wait_dirty()?;
     check!(
         "the document's name is in the dirty title",
         app.title().contains("Untitled"),
@@ -147,9 +145,7 @@ fn unsaved_on_close() {
         // Cancel first: the window stays, and so does the document.
         let mut app = App::launch(&[])?;
         app.type_text("keep me");
-        wait_for("the title's dirty flag", secs(5), || {
-            app.title().contains('*').then_some(())
-        })?;
+        app.wait_dirty()?;
         app.post_close();
         let d = app.expect_dialog("the unsaved-changes question")?;
         check!(
@@ -162,9 +158,7 @@ fn unsaved_on_close() {
         check!("three buttons", labels.len() == 3, "{labels:?}");
         win::press(d, IDCANCEL.0 as u32)?;
         check!("Cancel keeps the window", app.alive(), "it exited");
-        wait_for("the title to stay dirty", secs(5), || {
-            app.title().contains('*').then_some(())
-        })?;
+        app.wait_dirty()?;
 
         // No: discards, and the window closes cleanly.
         app.post_close();
@@ -195,9 +189,7 @@ fn save_and_open() {
 
         let mut app = App::launch(&[])?;
         app.type_text("saved by the harness");
-        wait_for("the title to go dirty", secs(5), || {
-            app.title().contains('*').then_some(())
-        })?;
+        app.wait_dirty()?;
 
         app.command(ids::FILE_SAVE); // FileSave
         let (dialog, edit) = app.expect_file_dialog("the Save As dialog")?;
@@ -205,9 +197,7 @@ fn save_and_open() {
         wait_for("the file to be written", secs(5), || {
             std::fs::read_to_string(&path).ok()
         })?;
-        wait_for("the dirty flag to clear", secs(5), || {
-            (!app.title().contains('*')).then_some(())
-        })?;
+        app.wait_clean()?;
         check!(
             "the file holds the text",
             std::fs::read_to_string(&path)? == "saved by the harness"
@@ -306,9 +296,7 @@ fn paste_clean() {
         let mut app = App::launch(&[])?;
         set_clipboard_text("\u{201C}Hi\u{201D} \u{2014} \u{2019}till\u{2026}")?;
         app.command(ids::PASTE_CLEAN);
-        wait_for("the paste to land", secs(5), || {
-            app.title().contains('*').then_some(())
-        })?;
+        app.wait_dirty()?;
         app.command(ids::SELECT_ALL);
         app.command(ids::COPY);
         wait_for("Copy to carry the cleaned text", secs(5), || {

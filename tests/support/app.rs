@@ -152,6 +152,21 @@ impl App {
         win::text(self.hwnd)
     }
 
+    /// Wait until the title carries the dirty flag. Six scenarios were
+    /// each spelling this; the flag is the app's own account.
+    pub fn wait_dirty(&self) -> Result<()> {
+        wait_for("the title's dirty flag", secs(5), || {
+            self.title().starts_with('*').then_some(())
+        })
+    }
+
+    /// Wait until the dirty flag is gone - after a save, a load, a New.
+    pub fn wait_clean(&self) -> Result<()> {
+        wait_for("the title to lose the dirty flag", secs(5), || {
+            (!self.title().starts_with('*')).then_some(())
+        })
+    }
+
     pub fn type_text(&self, s: &str) {
         win::type_text(self.hwnd, s);
     }
