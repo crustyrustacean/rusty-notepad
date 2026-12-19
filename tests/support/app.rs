@@ -8,6 +8,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::IDNO;
 
 use super::win;
 
@@ -212,6 +213,27 @@ impl App {
     pub fn close(&mut self) -> Result<std::process::ExitStatus> {
         win::close(self.hwnd);
         self.wait_exit("the app to exit on WM_CLOSE")
+    }
+
+    /// Close a DIRTY document, answering "Don't Save" if it asks. For
+    /// scenarios that end dirty and do not care how.
+    pub fn discard_and_close(&mut self) -> Result<std::process::ExitStatus> {
+        win::close(self.hwnd);
+        let pid = self.pid;
+        wait_for(
+            "the app to exit or the unsaved-changes question",
+            secs(5),
+            || {
+                if self.child.try_wait().ok().flatten().is_some() {
+                    return Some(true);
+                }
+                win::dialogs(pid).first().map(|_| false)
+            },
+        )?;
+        if let Some(&d) = win::dialogs(pid).first() {
+            win::press(d, IDNO.0 as u32)?;
+        }
+        self.wait_exit("the app to exit")
     }
 }
 

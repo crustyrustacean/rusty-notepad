@@ -26,6 +26,7 @@ mod ids {
     pub const COPY: u32 = 201;
     pub const PASTE: u32 = 202;
     pub const SELECT_ALL: u32 = 203;
+    pub const PASTE_CLEAN: u32 = 204;
 }
 
 const DASH: char = '\u{2014}';
@@ -291,6 +292,30 @@ fn copy_paste() {
             win::clipboard_text().as_deref() == Some("untouched")
         );
         app.close()?;
+        Ok(())
+    });
+}
+
+/// Paste Clean runs the clipboard through `clean_text`: smart quotes
+/// become plain, em dashes become hyphens, ellipses become three dots.
+/// Read back through Copy, which is the document's own account.
+#[test]
+#[ignore]
+fn paste_clean() {
+    support::run("paste clean", || {
+        let mut app = App::launch(&[])?;
+        set_clipboard_text("\u{201C}Hi\u{201D} \u{2014} \u{2019}till\u{2026}")?;
+        app.command(ids::PASTE_CLEAN);
+        wait_for("the paste to land", secs(5), || {
+            app.title().contains('*').then_some(())
+        })?;
+        app.command(ids::SELECT_ALL);
+        app.command(ids::COPY);
+        wait_for("Copy to carry the cleaned text", secs(5), || {
+            let t = win::clipboard_text();
+            (t.as_deref() == Some("\"Hi\" - 'till...")).then_some(())
+        })?;
+        app.discard_and_close()?;
         Ok(())
     });
 }
