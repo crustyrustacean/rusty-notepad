@@ -14,7 +14,8 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID,
     GetWindowThreadProcessId, IDCANCEL, IDNO, IDOK, IDYES, IsWindow, IsWindowVisible, PostMessageW,
-    SendMessageW, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
+    SendMessageW, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_SETTEXT,
 };
 
 /// Once per process, before any window call: per-monitor-v2, the same as
@@ -187,6 +188,28 @@ pub fn type_text(h: HWND, s: &str) {
     for u in s.encode_utf16() {
         post(h, 0x0102, u as usize, 0);
     }
+}
+
+#[allow(dead_code)] // the caret-placement scenario is next
+pub fn click(h: HWND, x: i32, y: i32) {
+    let lp = LPARAM(((y as isize) << 16) | (x as isize & 0xFFFF));
+    post(h, WM_MOUSEMOVE, 0, lp.0);
+    post(h, WM_LBUTTONDOWN, 1, lp.0); // MK_LBUTTON
+    post(h, WM_LBUTTONUP, 0, lp.0);
+}
+
+/// A left drag from (x0, y0) to (x1, y1), in `steps` moves.
+pub fn drag(h: HWND, x0: i32, y0: i32, x1: i32, y1: i32, steps: u32) {
+    let lp = |x: i32, y: i32| LPARAM(((y as isize) << 16) | (x as isize & 0xFFFF));
+    post(h, WM_MOUSEMOVE, 0, lp(x0, y0).0);
+    post(h, WM_LBUTTONDOWN, 1, lp(x0, y0).0);
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let x = x0 as f32 + (x1 - x0) as f32 * t;
+        let y = y0 as f32 + (y1 - y0) as f32 * t;
+        post(h, WM_MOUSEMOVE, 1, lp(x as i32, y as i32).0); // MK_LBUTTON held
+    }
+    post(h, WM_LBUTTONUP, 0, lp(x1, y1).0);
 }
 
 /// A menu command by id.

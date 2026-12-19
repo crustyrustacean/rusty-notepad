@@ -319,3 +319,92 @@ fn paste_clean() {
         Ok(())
     });
 }
+
+/// A drag selects: the highlight is drawn, and Copy carries the
+/// selected prefix of the line.
+#[test]
+#[ignore]
+fn selection_highlight() {
+    support::run("selection highlight", || {
+        // The clipboard is global and persists across scenarios: start from
+        // empty, so a stale Copy from an earlier run cannot satisfy a wait.
+        set_clipboard_text("")?;
+        let mut app = App::launch(&[])?;
+        let scale = win::dpi(app.hwnd) as f32 / 96.0;
+        app.type_text("the quick brown fox jumps over the lazy dog");
+        wait_for("the text to be painted", secs(5), || {
+            let b = win::capture(app.hwnd).ok()?;
+            let paper = b.rgb(b.w / 2, b.h / 2);
+            b.ink_bbox(
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: b.w,
+                    bottom: b.h / 2,
+                },
+                paper,
+            )
+            .map(|_| ())
+        })?;
+
+        // Drag along the first line from the left margin to the middle
+        // of the window. Line 1's centre is roughly margin + half a line.
+        let y = ((8.0 + 10.0) * scale) as i32;
+        let x0 = (8.0 * scale) as i32;
+        let x1 = (b_w(&app) / 3).max(x0 + 40);
+        win::drag(app.hwnd, x0, y, x1, y, 8);
+
+        wait_for("the selection highlight to be painted", secs(5), || {
+            let b = win::capture(app.hwnd).ok()?;
+            let paper = b.rgb(b.w / 2, b.h / 2);
+            // The app blends the highlight over the paper (alpha), so the
+            // painted colour is NOT GetSysColor's; assert a large region
+            // that is neither paper nor text-ink appeared on the first line.
+            let n = foreign_pixels(&b, 0, (30.0 * scale) as i32, paper);
+            (n > 500).then_some(n)
+        })?;
+
+        app.command(ids::COPY);
+        let line = "the quick brown fox jumps over the lazy dog";
+        let sel = wait_for("Copy to carry a prefix of the line", secs(5), || {
+            let t = win::clipboard_text()?;
+            (line.starts_with(&t) && !t.is_empty() && t.len() < line.len()).then_some(t)
+        })?;
+        check!(
+            "the selection is a prefix of the line",
+            line.starts_with(&sel),
+            "{sel:?}"
+        );
+        app.discard_and_close()?;
+        Ok(())
+    });
+}
+
+/// Pixels in rows `y0..y1` that are neither `paper` nor text ink (ink
+/// being the few-percent darkest pixels on a light theme / brightest on
+/// a dark one). The selection highlight, blended, lands in between.
+fn foreign_pixels(b: &win::Bitmap, y0: i32, y1: i32, paper: (u8, u8, u8)) -> usize {
+    let mut n = 0;
+    for y in y0..y1.min(b.h) {
+        for x in 0..b.w {
+            let c = b.rgb(x, y);
+            let d = (c.0 as i32 - paper.0 as i32).abs()
+                + (c.1 as i32 - paper.1 as i32).abs()
+                + (c.2 as i32 - paper.2 as i32).abs();
+            let bright = c.0 as u32 + c.1 as u32 + c.2 as u32;
+            let paper_bright = paper.0 as u32 + paper.1 as u32 + paper.2 as u32;
+            // Neither paper (d small) nor text (text is the extreme away
+            // from paper in brightness, within ~40 of max contrast).
+            let is_text = bright.abs_diff(paper_bright) > 300;
+            if d > 60 && !is_text {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+fn b_w(app: &App) -> i32 {
+    let r = app.client_rect();
+    r.right - r.left
+}
