@@ -129,6 +129,9 @@ impl AppState {
 //
 //   handle_save_done(s, path)      the write succeeded
 //   handle_save_failed(s, incident)  it did not; `describe` words it
+//   handle_save_as_done(s, path)  Save As succeeded: the document now
+//                                  lives at `path`, clean
+//   handle_save_as_failed(s, incident)  it did not; the OLD name stands
 //   handle_open_done(s, text, path)  a file was read
 //   handle_open_failed(s, incident)  it could not be
 //
@@ -148,6 +151,21 @@ pub fn handle_save_done(s: &mut AppState, path: String) -> Effect {
 
 /// The write failed. The document stays dirty; the user is told.
 pub fn handle_save_failed(_s: &mut AppState, incident: &Incident) -> Effect {
+    Effect::Report(describe(incident))
+}
+
+/// Save As succeeded: the document is clean under its NEW path. From
+/// here on, a plain Save writes there - which is the point of the
+/// feature, and the only difference from `handle_save_done`.
+pub fn handle_save_as_done(s: &mut AppState, path: String) -> Effect {
+    s.file_name = Some(path);
+    s.dirty = false;
+    Effect::Changed
+}
+
+/// Save As failed. The document keeps its OLD name and its dirty flag:
+/// it did not move, and must not look like it did.
+pub fn handle_save_as_failed(_s: &mut AppState, incident: &Incident) -> Effect {
     Effect::Report(describe(incident))
 }
 
@@ -187,9 +205,13 @@ pub enum Effect {
     /// the file, and calls `handle_open_done`.
     OpenDocument,
     /// Save the document. The floor writes to `save_target` (or asks for
-    /// a name when there is none) and calls `handle_save_done` or
-    /// `handle_save_failed`.
+    /// `handle_save_done` or `handle_save_failed`.
     SaveDocument,
+    /// Save the document under a NEW name. The floor ALWAYS asks - even
+    /// when the document has a name, which is what makes this different
+    /// from [`Effect::SaveDocument`] - then writes and calls
+    /// `handle_save_as_done` or `handle_save_as_failed`.
+    SaveDocumentAs,
     /// Put this text on the clipboard.
     CopyToClipboard(String),
     Quit,
@@ -206,6 +228,9 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
         // Save is platform work: the floor writes and comes back through
         // handle_save_done / handle_save_failed.
         Command::FileSave => Effect::SaveDocument,
+        // Save As is the same platform work with one difference the app
+        // states here: the floor must ask for the name, every time.
+        Command::FileSaveAs => Effect::SaveDocumentAs,
         Command::Exit => Effect::Quit,
         Command::Cut => {
             let taken = s.selected_text().to_string();
@@ -251,6 +276,13 @@ impl AppState {
     /// The path a save writes: the document's own file, or None when it
     /// has never been saved and the floor needs to ask (Save As).
     pub fn save_target(&self) -> Option<String> {
+        self.file_name.clone()
+    }
+
+    /// What Save As pre-fills the dialog's file box with: the current
+    /// file's name, or None for an untitled document. An owned copy -
+    /// the dialog pumps ([PAIN] #20), so nothing borrowed may cross it.
+    pub fn save_as_suggestion(&self) -> Option<String> {
         self.file_name.clone()
     }
 
@@ -629,5 +661,91 @@ otes	odo.txt"
         assert_eq!(s.save_target(), None);
         s.file_name = Some(r"C:\notes\c.txt".into());
         assert_eq!(s.save_target(), Some(r"C:\notes\c.txt".to_owned()));
+    }
+
+    // ---- Save As: always the dialog, never the current path ----------------
+    //
+    // Save writes to the document's path and only asks when there is
+    // none. Save As asks EVERY time - that is the whole feature: the
+    // one way a named document gets written somewhere else.
+
+    /// Save As is a different Effect from Save, on a document that
+    /// already has a name - where Save would write silently.
+    #[test]
+    fn save_as_asks_even_when_the_document_has_a_name() {
+        let mut s = doc("typed", 5);
+        s.dirty = true;
+        s.file_name = Some(r"C:\notes\old.txt".into());
+        assert_eq!(
+            handle_command(&mut s, Command::FileSave),
+            Effect::SaveDocument
+        );
+        assert_eq!(
+            handle_command(&mut s, Command::FileSaveAs),
+            Effect::SaveDocumentAs
+        );
+        // Authorising is not saving: nothing has changed yet.
+        assert_eq!(s.file_name.as_deref(), Some(r"C:\notes\old.txt"));
+        assert!(s.dirty);
+    }
+
+    /// Save As on an UNTITLED document is the same request - there is
+    /// no name to fall back on, and nothing to special-case.
+    #[test]
+    fn save_as_on_an_untitled_document_is_the_same_request() {
+        let mut s = state();
+        assert_eq!(
+            handle_command(&mut s, Command::FileSaveAs),
+            Effect::SaveDocumentAs
+        );
+        assert_eq!(s.file_name, None);
+    }
+
+    /// A clean document can be Save-As'd too: the new file gets the
+    /// text, and the document is now THAT file, still clean.
+    #[test]
+    fn save_as_done_renames_a_clean_document_and_keeps_it_clean() {
+        let mut s = doc("same text", 0);
+        s.file_name = Some(r"C:\notes\old.txt".into());
+        assert!(!s.dirty);
+        assert_eq!(
+            handle_save_as_done(&mut s, r"C:\notes\new.txt".into()),
+            Effect::Changed
+        );
+        assert_eq!(s.file_name.as_deref(), Some(r"C:\notes\new.txt"));
+        assert!(!s.dirty);
+        assert_eq!(s.title(), "new.txt \u{2014} Rusty NotePad");
+    }
+
+    /// A Save As that failed keeps the OLD name and the dirty flag:
+    /// the document did not move, and must not look like it did.
+    #[test]
+    fn save_as_failed_keeps_the_old_name_and_stays_dirty() {
+        let mut s = doc("typed", 5);
+        s.dirty = true;
+        s.file_name = Some(r"C:\notes\old.txt".into());
+        let effect = handle_save_as_failed(
+            &mut s,
+            &Incident::SaveFailed {
+                path: r"C:\notes\new.txt".into(),
+                kind: std::io::ErrorKind::PermissionDenied,
+            },
+        );
+        assert_eq!(s.file_name.as_deref(), Some(r"C:\notes\old.txt"));
+        assert!(s.dirty);
+        let Effect::Report(e) = effect else {
+            panic!("not a report")
+        };
+        assert_eq!(e.title, "Save");
+    }
+
+    /// The name Save As offers in the dialog's file box: the current
+    /// file's, so "name.txt -> name-v2.txt" is one edit, not a retype.
+    #[test]
+    fn save_as_suggests_the_current_name_and_nothing_for_untitled() {
+        let mut s = state();
+        assert_eq!(s.save_as_suggestion(), None);
+        s.file_name = Some(r"C:\notes\old.txt".into());
+        assert_eq!(s.save_as_suggestion(), Some(r"C:\notes\old.txt".to_owned()));
     }
 }

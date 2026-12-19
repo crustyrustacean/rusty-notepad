@@ -48,8 +48,9 @@ web stack — just Microsoft's [`windows` crate](https://crates.io/crates/window
 and the Win32 API underneath. It currently opens a window, paints itself
 (white paper, black ink), **accepts typed input** (`WM_CHAR` → document
 `String`, with Backspace, Enter, and word-wrapping at the window edge), draws
-a **File menu** (New / Open / Save / Exit), and **persists to disk** through
-the real Open / Save As dialogs (`win/dialog.rs`), with a UTF-8 / BOM / CRLF
+a **File menu** (New / Open / Save / Save As / Exit; Ctrl+Shift+S is Save
+As), and **persists to disk** through the real Open / Save As dialogs
+(`win/dialog.rs`), with a UTF-8 / BOM / CRLF
 policy in `win/file.rs` and the unsaved-changes triad (Save / Don't save /
 Cancel) on New, Open and Exit. The destination is a real Notepad: caret and click-to-place
 editing, file dialogs, scroll, DPI awareness, and eventually D2D/DirectWrite
@@ -329,7 +330,7 @@ In the order the need will be felt (✓ = shipped):
 0. ✓ **Window, pump, WndProc, paint** — the skeleton (aligned with the boilerplate).
 1. ✓ **Typed input** — `WM_CHAR` into a document `String`, repaint on change.
 2. ✓ **Menus + commands** — `CreateMenu`/`AppendMenuW`/`SetMenu`; `WM_COMMAND`
-   dispatch by chosen command IDs; `std::fs` New/Open/Save/Exit.
+   dispatch by chosen command IDs; `std::fs` New/Open/Save/Save As/Exit.
 3. ✓ **Title-bar honesty** — filename + dirty flag (`*`) in the title, Exit
    prompts before discarding changes.
 4. ✓ **Real file dialogs** — `GetOpenFileNameW`/`GetSaveFileNameW`

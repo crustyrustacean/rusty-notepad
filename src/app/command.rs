@@ -10,6 +10,7 @@ pub enum Command {
     FileNew,
     FileOpen,
     FileSave,
+    FileSaveAs,
     Exit,
     Cut,
     Copy,
@@ -25,6 +26,7 @@ impl Command {
             Command::FileNew => 100,
             Command::FileOpen => 101,
             Command::FileSave => 102,
+            Command::FileSaveAs => 104,
             Command::Exit => 103,
             Command::Cut => 200,
             Command::Copy => 201,
@@ -40,6 +42,7 @@ impl Command {
             100 => Some(Command::FileNew),
             101 => Some(Command::FileOpen),
             102 => Some(Command::FileSave),
+            104 => Some(Command::FileSaveAs),
             103 => Some(Command::Exit),
             200 => Some(Command::Cut),
             201 => Some(Command::Copy),
@@ -56,6 +59,7 @@ impl Command {
         Command::FileNew,
         Command::FileOpen,
         Command::FileSave,
+        Command::FileSaveAs,
         Command::Exit,
         Command::Cut,
         Command::Copy,
@@ -68,6 +72,10 @@ impl Command {
     /// The keyboard shortcut as (ASCII key, Ctrl, Shift), if the command has one.
     pub const fn accel(self) -> Option<(char, bool, bool)> {
         match self {
+            // Notepad's own, and every Windows editor's: Ctrl+Shift+S
+            // saves under another name. (Save itself has no accelerator
+            // yet - it is asserted None below.)
+            Command::FileSaveAs => Some(('S', true, true)),
             Command::Cut => Some(('X', true, false)),
             Command::Copy => Some(('C', true, false)),
             Command::Paste => Some(('V', true, false)),
@@ -104,6 +112,12 @@ pub const MENU: &[Menu] = &[
             MenuItem {
                 label: "&Save",
                 command: Some(Command::FileSave),
+            },
+            MenuItem {
+                // The ellipsis is the Windows convention: the command
+                // asks for more input before it does anything.
+                label: "Save &As...",
+                command: Some(Command::FileSaveAs),
             },
             MenuItem {
                 label: "",
@@ -173,6 +187,7 @@ mod tests {
             Command::FileNew,
             Command::FileOpen,
             Command::FileSave,
+            Command::FileSaveAs,
             Command::Exit,
             Command::About,
         ] {
@@ -194,6 +209,11 @@ mod tests {
         assert_eq!(Command::SelectAll.accel(), Some(('A', true, false)));
         assert_eq!(Command::FileSave.accel(), None); // not yet
         assert_eq!(Command::About.accel(), None);
+        // Save As has its shortcut: Notepad's own, and the one every
+        // Windows editor shares.
+        assert_eq!(Command::FileSaveAs.id(), 104);
+        assert_eq!(Command::FileSaveAs.accel(), Some(('S', true, true)));
+        assert_eq!(Command::from_id(104), Some(Command::FileSaveAs));
     }
 
     #[test]
@@ -202,6 +222,30 @@ mod tests {
         assert_eq!(MENU[0].label, "&File");
         assert_eq!(MENU.last().unwrap().label, "&Help");
         assert!(MENU[0].items.iter().any(|i| i.command.is_none()));
+    }
+
+    /// Save As is its own row, directly under Save - a user looking for
+    /// it finds it where every Windows editor puts it. And it is a
+    /// DIFFERENT command from Save: same dialog, different promise.
+    #[test]
+    fn save_as_is_its_own_menu_row_under_save() {
+        let file: Vec<Option<Command>> = MENU[0].items.iter().map(|i| i.command).collect();
+        let save = file
+            .iter()
+            .position(|c| *c == Some(Command::FileSave))
+            .expect("File > Save");
+        assert_eq!(
+            file.get(save + 1),
+            Some(&Some(Command::FileSaveAs)),
+            "the row under Save must be Save As"
+        );
+        let row = &MENU[0].items[save + 1];
+        assert!(
+            row.label.contains("Save") && row.label.to_lowercase().contains("as"),
+            "label reads {:?}",
+            row.label
+        );
+        assert_ne!(Command::FileSave.id(), Command::FileSaveAs.id());
     }
 
     /// The accelerator table is built from this metadata; these ids and
@@ -229,6 +273,7 @@ mod tests {
             (Command::FileNew, 100),
             (Command::FileOpen, 101),
             (Command::FileSave, 102),
+            (Command::FileSaveAs, 104),
             (Command::Exit, 103),
             (Command::Cut, 200),
             (Command::Copy, 201),

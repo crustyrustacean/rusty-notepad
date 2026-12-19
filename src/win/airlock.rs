@@ -582,6 +582,49 @@ pub(super) fn open_path(hwnd: HWND, path: std::path::PathBuf) {
     execute(hwnd, effect, &title);
 }
 
+/// File > Save As: ALWAYS the GetSaveFileNameW box, even when the
+/// document has a name - that is the whole feature. On OK, the
+/// document is written to the chosen path and becomes that file: the
+/// app's `handle_save_as_done` renames it, so the title follows and the
+/// next plain Save goes to the new file. On Cancel, nothing was written
+/// and nothing changed.
+fn save_file_as(hwnd: HWND) {
+    // Owned copies; the borrow ends here.
+    let (suggestion, text, layout) = bundle(hwnd)
+        .with_bundle(|b| {
+            (
+                b.state.save_as_suggestion(),
+                b.state.document.clone(),
+                b.file_layout,
+            )
+        })
+        .unwrap_or((None, String::new(), super::file::Layout::NEW));
+    let current = suggestion.as_deref().map(std::path::Path::new);
+    // PUMPS. Nothing below uses a pointer from above ([PAIN] #20).
+    let Some(path) = super::dialog::choose(hwnd, super::dialog::Which::Save, current) else {
+        return; // cancelled, or failed: nothing was written
+    };
+    let doc = super::file::Text { text, layout };
+    let (effect, title) = bundle(hwnd)
+        .with_bundle(|b| {
+            let effect = match super::file::write(&path, &doc) {
+                Ok(()) => {
+                    app::handle_save_as_done(&mut b.state, path.to_string_lossy().into_owned())
+                }
+                Err(kind) => app::handle_save_as_failed(
+                    &mut b.state,
+                    &app::Incident::SaveFailed {
+                        path: path.clone(),
+                        kind,
+                    },
+                ),
+            };
+            (effect, b.state.title())
+        })
+        .unwrap_or((Effect::Nothing, String::new()));
+    execute(hwnd, effect, &title);
+}
+
 /// File > Save: write to the document's file (or ask for a name when it
 /// has none), and tell the app how it went. A failed write keeps the
 /// document dirty - handle_save_done is only called after a real write.
@@ -599,8 +642,9 @@ fn save_file(hwnd: HWND) {
     let path = match target {
         Some(path) => std::path::PathBuf::from(path),
         None => {
-            // Unnamed: this is "Save As" by another name. PUMPS; nothing
-            // below uses a pointer from above ([PAIN] #20).
+            // Unnamed: this is "Save As" by another name (File > Save As
+            // itself is `save_file_as`, which asks every time). PUMPS;
+            // nothing below uses a pointer from above ([PAIN] #20).
             let Some(path) = super::dialog::choose(hwnd, super::dialog::Which::Save, None) else {
                 return; // cancelled, or failed: nothing was written, and
             }; // the document is still dirty
@@ -700,11 +744,9 @@ fn may_discard(hwnd: HWND, intent: app::Pending) -> bool {
             if !matches!(outcome, app::ConsentOutcome::Proceed) {
                 return false;
             }
-            // Yes = save first. `handle_consent` refuses Save-and-proceed
-            // for an UNTITLED document (no Save As dialog yet), so getting
-            // here with SaveAndProceed means the document HAS a name. If
-            // the save fails, the whole request is off - the document is
-            // still on screen, still dirty.
+            // Yes = save first. If the save fails - or the user backs out
+            // of the Save As box an untitled document raises - the whole
+            // request is off: the document is still on screen, still dirty.
             if matches!(consent, app::Consent::SaveAndProceed) {
                 // Yes = save first. save_file is the same path as File >
                 // Save: for an unnamed document it asks for a name (Save
@@ -881,6 +923,7 @@ fn execute(hwnd: HWND, effect: Effect, title: &str) {
         Effect::NewDocument => new_file(hwnd),
         Effect::OpenDocument => open_file(hwnd),
         Effect::SaveDocument => save_file(hwnd),
+        Effect::SaveDocumentAs => save_file_as(hwnd),
         Effect::Quit => close(hwnd),
         Effect::CopyToClipboard(text) => {
             // The clipboard is shared; a failure here is not worth a dialog.

@@ -5,6 +5,24 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
+## [Unreleased]
+
+### Added
+
+- **File > Save As** (Ctrl+Shift+S). Until now a NAMED document had no
+  way to be written anywhere but its own path: Save wrote silently, and
+  the Save As dialog only ever appeared for an untitled document. Save As
+  puts the real `GetSaveFileNameW` up EVERY time, pre-filled with the
+  current name; on OK the document becomes the new file - the title
+  follows, and the next plain Save goes there. A failed Save As keeps
+  the old name and the dirty flag. On the app side it is
+  `Command::FileSaveAs` (id 104) -> `Effect::SaveDocumentAs` ->
+  `handle_save_as_done`; the floor's arm is `save_file_as` in
+  `win/airlock.rs`. Written red-first: an e2e scenario drives the real
+  dialog on an already-named document and asserts the title follows
+  (`save_as_renames`), and was verified to fail by name under three
+  sabotages (dialog skipped, rename skipped, accelerator dropped).
+
 ## [0.10.0] - 2026-12-19
 
 The installer release. Rusty NotePad installs like any Windows app -

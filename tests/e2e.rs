@@ -2,8 +2,8 @@
 //!
 //! `#[ignore]`d by default - it needs a visible, UNLOCKED desktop (a
 //! locked one composites nothing; every pixel check reads black). The
-//! gate runs it: `cargo test --test e2e -- --ignored`. Eleven scenarios,
-//! ~8 s. Each `#[test]` is one scenario; each scenario is a sequence of
+//! gate runs it: `cargo test --test e2e -- --ignored`. Twelve scenarios,
+//! ~9 s. Each `#[test]` is one scenario; each scenario is a sequence of
 //! `check!`s, and every wait names what it is waiting for.
 //!
 //! The plumbing is `support/`: `app` (one `App` per scenario, and
@@ -33,6 +33,7 @@ mod ids {
     pub const FILE_NEW: u32 = 100;
     pub const FILE_OPEN: u32 = 101;
     pub const FILE_SAVE: u32 = 102;
+    pub const FILE_SAVE_AS: u32 = 104;
     pub const EXIT: u32 = 103;
     pub const ABOUT: u32 = 400;
     pub const COPY: u32 = 201;
@@ -243,6 +244,82 @@ fn save_and_open() {
             (n > 20).then_some(n)
         })?;
         check!("the opened file is not dirty", !app.title().contains('*'));
+        app.close()?;
+        Ok(())
+    });
+}
+
+/// Save As on an ALREADY-NAMED document: File > Save would write
+/// silently to the current path; Save As must put the real
+/// GetSaveFileNameW up every time. The new file gets the text, the old
+/// one is untouched, and the title follows the new name - clean.
+#[test]
+#[ignore]
+fn save_as_renames() {
+    support::run("save as renames", || {
+        let scratch = support::Scratch::new("save-as")?;
+        let old = scratch.path("rusty-e2e-old.txt");
+        let new = scratch.path("rusty-e2e-new.txt");
+        let old_name = old
+            .to_str()
+            .ok_or_else(|| support::Failure("temp path is not UTF-8".into()))?;
+        let new_name = new
+            .to_str()
+            .ok_or_else(|| support::Failure("temp path is not UTF-8".into()))?;
+
+        // A NAMED, clean document: launch on a file, exactly as Explorer's
+        // "Open with" would. This is the state Save As exists for.
+        std::fs::write(&old, "first home")?;
+        let mut app = App::launch(&[old_name.as_ref()])?;
+        check!(
+            "the document is named after the file it launched on",
+            app.title() == format!("rusty-e2e-old.txt {DASH} Rusty NotePad"),
+            "got {:?}",
+            app.title()
+        );
+
+        app.command(ids::FILE_SAVE_AS);
+        let (dialog, edit) = app.expect_file_dialog("the Save As dialog on a named document")?;
+        check!(
+            "the file box offers the current name, not a blank",
+            win::text(edit).contains("rusty-e2e-old.txt"),
+            "got {:?}",
+            win::text(edit)
+        );
+        win::file_dialog_answer(dialog, edit, new_name)?;
+        wait_for("the new file to be written", secs(5), || {
+            std::fs::read_to_string(&new).ok()
+        })?;
+        app.wait_clean()?;
+        check!(
+            "the new file holds the text",
+            std::fs::read_to_string(&new)? == "first home"
+        );
+        check!(
+            "the old file is untouched",
+            std::fs::read_to_string(&old)? == "first home"
+        );
+        check!(
+            "the title follows the new name",
+            app.title() == format!("rusty-e2e-new.txt {DASH} Rusty NotePad"),
+            "got {:?}",
+            app.title()
+        );
+
+        // And a plain Save now goes to the NEW file: the document lives
+        // there. The old file must not see the edit. (A freshly opened
+        // document has its caret at the start, so the edit lands there.)
+        app.type_text("!");
+        app.wait_dirty()?;
+        app.command(ids::FILE_SAVE);
+        app.wait_clean()?;
+        wait_for("the edit to reach the new file", secs(5), || {
+            (std::fs::read_to_string(&new).ok().as_deref() == Some("!first home")).then_some(())
+        })?;
+        check!(
+            "the old file did not get the edit",
+            std::fs::read_to_string(&old)? == "first home"
+        );
         app.close()?;
         Ok(())
     });
