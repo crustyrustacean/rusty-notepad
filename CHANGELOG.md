@@ -5,12 +5,12 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
-## [Unreleased]
+## [0.12.0] - 2026-12-19
 
 The first release through the full loop (`AGENTS.md`): done, gated,
 read back from the real window, polished, soaked. The user-facing
-change is one key; the rest is the harness learning to look at what it
-had been posting past.
+change is one key and a license; the rest is the harness learning to
+look at what it had been posting past.
 
 ### Added
 
@@ -42,6 +42,21 @@ had been posting past.
 - **`AGENTS.md`**: the loop a change goes around - do it, gate it, test
   it locally (the agent reads the window back; the human soaks it),
   polish it, release it - and the rules an agent follows on the way.
+- **The README is a README** (`810bfd9`, `b846099`): features, install,
+  usage, how it's built, contributing, license. The development history
+  left it - the bug narratives are in the commits and the comments at
+  the lines they shaped; the roadmap's live half is `AGENTS.md`'s "What
+  is next"; the `[PAIN]` points this repo minted are an appendix.
+
+### Added
+
+- **MPL-2.0** (`fcce63e`). Mozilla's text as `LICENSE`; the Exhibit A
+  notice as the first lines of every source file; `license` in
+  `Cargo.toml`; and the exe and the installer carry it in their
+  version resources, so Properties > Details says who owns the file and
+  under what terms. Read back off the built binary by a windowless test
+  (`tests/versioninfo.rs`) - the first test lived in `build.rs`, where
+  `cargo test` never runs it.
 
 ## [0.11.0] - 2026-12-19
 

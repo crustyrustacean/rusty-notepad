@@ -4,7 +4,7 @@ A native Windows Notepad in Rust. No framework, no wrapper crate, no web
 stack — the [`windows` crate](https://crates.io/crates/windows) and the
 Win32 API underneath, and nothing else.
 
-![Windows 10+](https://img.shields.io/badge/Windows-10%2B-0078D6) ![version](https://img.shields.io/badge/version-0.11.0-0078D6) ![license](https://img.shields.io/badge/license-MPL--2.0-orange)
+![Windows 10+](https://img.shields.io/badge/Windows-10%2B-0078D6) ![version](https://img.shields.io/badge/version-0.12.0-0078D6) ![license](https://img.shields.io/badge/license-MPL--2.0-orange)
 
 ## Features
 
