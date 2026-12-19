@@ -262,7 +262,14 @@ fn copy_paste() {
         drop(app);
         let mut app = App::launch(&[])?;
         set_clipboard_text("untouched")?;
+        // [PAIN] #55: "no dialog" cannot be fenced. sync() returns the
+        // moment the handler is CALLED, and a handler that opens a
+        // MessageBox calls back into the message loop - so the fence
+        // returns from inside the box, before it is visible. A negative
+        // needs time; this is the one sleep in the harness that is
+        // ABOUT time, not standing in for a condition.
         app.command(ids::COPY);
+        app.sync();
         std::thread::sleep(std::time::Duration::from_millis(300));
         check!(
             "no dialog for Copy-on-empty",
