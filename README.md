@@ -11,8 +11,8 @@ development happens. The two share patterns, [PAIN] numbering, and commentary �
 
 ```
 cargo run --release     # opens a window; click it to focus; type; File menu saves/loads
-powershell -File tools/gate.ps1   # the gate: fmt, clippy, test, build, smoke
-                                  # (the pre-push hook runs it; -SkipSmoke for the fast path)
+powershell -File tools/gate.ps1   # the gate: fmt, clippy, test, build, e2e
+                                  # (the pre-push hook runs it; -SkipE2E for the fast path)
 ```
 
 ---
@@ -204,9 +204,12 @@ src/
 
 build.rs + res/app.rc + assets/   — the icon, as a resource compiled into
                                     the exe by rc.exe (Windows SDK)
-tools/smoke.ps1                   — drives the real window: typed input,
-                                    dialogs, pixels, the clipboard
-tools/gate.ps1                    — fmt, clippy, test, build, smoke: the
+tests/e2e.rs + tests/support/     — the e2e harness: drives the REAL window
+                                    (typed input, dialogs, pixels, the
+                                    clipboard, theme, single instance) as a
+                                    `cargo test`; `#[ignore]`d - it needs a
+                                    desktop - so the gate runs `--ignored`
+tools/gate.ps1                    — fmt, clippy, test, build, e2e: the
                                     one command that says "this may leave"
 ```
 
@@ -222,7 +225,7 @@ Files, errors, clipboard: the same cut. **To add a sub-system, add both
 halves and name the data they meet on** - and the first line of the new
 `win/` file says `SUB-SYSTEM: ...` and lists its public API in full, as the
 others do. The app half lands in `cargo test`; the floor half lands in the
-smoke harness.
+e2e harness (`tests/e2e.rs`).
 
 1. **The windowing floor** (`src/win/`) — `windows::Win32::*`, raw and
    `unsafe`, C rules. The only tree allowed to name it. This floor is GDI-
@@ -259,6 +262,38 @@ reentrancy hazard into a shape the borrow checker can see. State parks at
 `GWLP_USERDATA` nulled after the free, so a stray late message finds null,
 not freed memory.
 
+## The e2e harness
+
+`tests/e2e.rs` drives the **real window**: it launches the release exe,
+types, posts menu commands and keys, answers message boxes and the real
+`GetSaveFileNameW`, drags selections, reads the clipboard, captures the
+client area pixel by pixel, flips the registry and watches the palette
+follow, and launches second instances to prove the single-instance
+handoff. 11 scenarios, each one **red-tested**: the app was sabotaged
+once per claim, the scenario failed by name, and the app was restored.
+
+Three things a reader needs to know:
+
+- **It needs a desktop, so it is `#[ignore]`d.** `cargo test` runs the
+  171 windowless tests; the gate runs the e2e suite with
+  `cargo test --test e2e -- --ignored`. A **locked** desktop composites
+  nothing: every pixel check reads black. If a capture looks wrong,
+  look at the desktop before the code.
+- **It waits for conditions, never for time.** One primitive,
+  `wait_for(what, timeout, predicate)`, and a failure names what it was
+  waiting for: `timed out after 5s waiting for the file to be written`.
+  The only sleeps left are about time itself (caret blink, a negative
+  assertion after a fence).
+- **A timing claim is N of N, written down.** `RUSTY_REPEAT=10 cargo
+  test --test e2e -- --ignored` runs every scenario ten times and
+  reports each attempt. The measurement at the switch: **110/110
+  quiet, 110/110 with the CPU pinned at 100%** - where the PowerShell
+  harness it replaces lost 2 of 3 at idle.
+
+The plumbing is in `tests/support/` (`App`, `win`, `theme`), and the
+design, with every lesson as a numbered rule, is in the plan file the
+harness was built from.
+
 ## Roadmap
 
 In the order the need will be felt (✓ = shipped):
@@ -283,7 +318,7 @@ In the order the need will be felt (✓ = shipped):
    `SetProcessDpiAwarenessContext` rather than a manifest, so it lives in
    source (the boilerplate's choice too). The window is sized in DIPs and
    scaled once its DPI is known; `WM_DPICHANGED` rebuilds the target. The
-   smoke harness is DPI-aware as well and runs on a 125% desktop, which is
+   e2e harness is DPI-aware as well and runs on a 125% desktop, which is
    how the original "process is DPI-unaware" bug was caught ([PAIN] #29).
    Verified at a single scale: the cross-monitor *transition* (a window
    dragged from a 100% display to a 150% one) has not been exercised -
@@ -315,8 +350,9 @@ In the order the need will be felt (✓ = shipped):
    the user's light / dark / High Contrast setting, live (`win/theme.rs`,
    `WM_SETTINGCHANGE`); a status bar (Ln/Col, size, scale); single instance
    with "Open with" from Explorer over `WM_COPYDATA` (`win/instance.rs`);
-   owned menu and accelerator handles (`AutoMenu`). The smoke harness
-   (`tools/smoke.ps1`) drives the real window: 71 checks, pixels included.
+   owned menu and accelerator handles (`AutoMenu`). The e2e harness
+   (`tests/e2e.rs`) drives the real window: 11 scenarios, pixels included,
+   each red-tested against a sabotaged app.
    **The gate** (`tools/gate.ps1`): fmt, clippy with `-D warnings`,
    test, release build, the harness - one command, run by
    `.githooks/pre-push` on every push, so nothing leaves the machine

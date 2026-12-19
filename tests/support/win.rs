@@ -1,7 +1,7 @@
 //! The Win32 calls the harness makes, typed, through the `windows` crate.
 //!
-//! Everything here is what `tools/smoke.ps1` did with 23 `[DllImport]`s,
-//! and nothing more. A function returns `Result` or `Option`, says
+//! Everything here is what the PowerShell harness this replaces did
+//! with 23 `[DllImport]`s, and nothing more. A function returns `Result` or `Option`, says
 //! `// SAFETY:` why it is sound, and never hides a failure.
 
 #![allow(unsafe_code)]

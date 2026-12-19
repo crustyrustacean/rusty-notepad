@@ -81,7 +81,7 @@ pub fn exe() -> PathBuf {
 }
 
 /// The app's window class - must match `instance.rs`. One spelling in
-/// the harness, as in `smoke.ps1`'s `$Class`.
+/// the harness.
 pub const CLASS: &str = "RustyNotePad";
 
 /// A running instance. Dropping it kills the process if it is still
