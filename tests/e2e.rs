@@ -111,14 +111,14 @@ fn harness_capture_is_the_client_area() {
             cr.bottom - cr.top
         );
         let paper = bmp.rgb(bmp.w / 2, bmp.h / 2);
-        // EXACTLY the two papers the app's palettes define (app/theme.rs).
-        // "Anything dark" passed on a LOCKED desktop, whose captures are
-        // black - rule 12. A capture that is neither palette is not a
-        // capture of this app.
+        // EXACTLY the two papers the app's palettes define - imported,
+        // not spelled. "Anything dark" passed on a LOCKED desktop, whose
+        // captures are black - rule 12. A capture that is neither
+        // palette is not a capture of this app.
         check!(
             "the paper is a palette colour",
-            paper == (255, 255, 255) || paper == (32, 32, 32),
-            "got {paper:?}"
+            app.palette()?.is_some(),
+            "got {paper:?}, which is neither LIGHT's nor DARK's paper"
         );
         // Type, and find the ink: it must be near the top-left margin and
         // nowhere else in the top half.
@@ -483,12 +483,9 @@ fn status_bar() {
         let (cw, ch) = (cr.right - cr.left, cr.bottom - cr.top);
 
         // The strip's colour and the paper's, from what the app paints.
-        let paper = app.paper()?;
-        let strip = if paper.0 < 128 {
-            (24, 24, 24)
-        } else {
-            (240, 240, 240)
-        };
+        let palette = app.require_palette()?;
+        let paper = (palette.paper.0, palette.paper.1, palette.paper.2);
+        let strip = (palette.status.0, palette.status.1, palette.status.2);
         let near = |a: (u8, u8, u8), b: (u8, u8, u8)| {
             a.0.abs_diff(b.0) <= 4 && a.1.abs_diff(b.1) <= 4 && a.2.abs_diff(b.2) <= 4
         };

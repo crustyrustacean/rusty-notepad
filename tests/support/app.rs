@@ -271,6 +271,27 @@ impl App {
         hr.is_ok().then_some(value != 0)
     }
 
+    /// The palette the app is painting in, from the paper it paints:
+    /// the app's own `LIGHT` or `DARK` - imported, not mirrored, so the
+    /// pixel checks cannot drift from the palettes they assert. `None`
+    /// when the paper is neither, which is the self-test's check (rule
+    /// 12: a locked desktop paints black, and that is neither).
+    pub fn palette(&self) -> Result<Option<rusty_notepad::app::Theme>> {
+        let paper = self.paper()?;
+        Ok([rusty_notepad::app::LIGHT, rusty_notepad::app::DARK]
+            .into_iter()
+            .find(|t| rgb(t.paper) == paper))
+    }
+
+    /// `palette()`, as a failure when the paper is neither: for the
+    /// scenarios that need the palette's OTHER colours (the status
+    /// strip's) and cannot proceed without knowing which is live.
+    pub fn require_palette(&self) -> Result<rusty_notepad::app::Theme> {
+        let paper = self.paper()?;
+        self.palette()?
+            .ok_or_else(|| Failure(format!("{paper:?} is neither palette's paper")))
+    }
+
     /// The paper colour: the pixel at the centre of the client area,
     /// which is blank in every scenario that asks.
     pub fn paper(&self) -> Result<(u8, u8, u8)> {
@@ -392,6 +413,11 @@ impl App {
         let d = self.expect_dialog("the unsaved-changes question")?;
         win::press(d, id)
     }
+}
+
+/// An `Rgba`'s first three channels, as the pixel checks spell them.
+fn rgb(c: rusty_notepad::app::Rgba) -> (u8, u8, u8) {
+    (c.0, c.1, c.2)
 }
 
 /// `secs(5)`: a timeout, in seconds.
