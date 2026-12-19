@@ -64,20 +64,21 @@ fn launch_and_title_scenario() -> support::Result<()> {
 
     // File > New on a dirty document must ASK - a dialog, not a silent clear.
     app.command(ids::FILE_NEW);
-    let dialog = wait_for("the unsaved-changes question", secs(5), || {
-        support::win::windows_of(app.pid())
-            .into_iter()
-            .find(|h| support::win::class_name(*h) == "#32770")
-    })?;
+    let dialog = app.expect_dialog("New on a dirty document to ask")?;
     check!(
         "the question is the triad (Yes / No / Cancel)",
-        support::win::child_text(dialog, 0xFFFF).is_some()
+        win::dialog_buttons(dialog).len() == 3,
+        "{:?}",
+        win::dialog_buttons(dialog)
     );
-    // Answer "No" = discard: IDNO is 7.
-    support::win::post(dialog, 0x0111, 7, 0);
-    wait_for("New to clear the document", secs(5), || {
-        (app.title() == format!("Untitled {DASH} Rusty NotePad")).then_some(())
-    })?;
+    win::press(dialog, IDNO.0 as u32)?;
+    app.wait_clean()?;
+    check!(
+        "New cleared the document",
+        app.title() == format!("Untitled {DASH} Rusty NotePad"),
+        "got '{}'",
+        app.title()
+    );
 
     let status = app.close()?;
     check!(
@@ -98,7 +99,7 @@ fn launch_and_title_scenario() -> support::Result<()> {
 fn harness_capture_is_the_client_area() {
     support::run("harness: capture is the client area", || {
         let app = App::launch(&[])?;
-        let bmp = support::win::capture(app.hwnd)?;
+        let bmp = win::capture(app.hwnd)?;
         let cr = app.client_rect();
         check!(
             "the capture is the client area, in physical pixels",
@@ -123,7 +124,7 @@ fn harness_capture_is_the_client_area() {
         // nowhere else in the top half.
         app.type_text("Hg");
         wait_for("the text to be painted", secs(5), || {
-            let b = support::win::capture(app.hwnd).ok()?;
+            let b = win::capture(app.hwnd).ok()?;
             b.ink_bbox(
                 RECT {
                     left: 0,
