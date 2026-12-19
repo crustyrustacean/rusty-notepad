@@ -5,7 +5,10 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
-## [Unreleased]
+## [0.11.0] - 2026-12-19
+
+The Save As release. A named document can finally be written
+somewhere else.
 
 ### Added
 

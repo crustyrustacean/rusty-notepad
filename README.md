@@ -380,7 +380,7 @@ In the order the need will be felt (✓ = shipped):
    `WM_SETTINGCHANGE`); a status bar (Ln/Col, size, scale); single instance
    with "Open with" from Explorer over `WM_COPYDATA` (`win/instance.rs`);
    owned menu and accelerator handles (`AutoMenu`). The e2e harness
-   (`tests/e2e.rs`) drives the real window: 11 scenarios, pixels included,
+   (`tests/e2e.rs`) drives the real window: 12 scenarios, pixels included,
    each red-tested against a sabotaged app.
    **The gate** (`tools/gate.ps1`): fmt, clippy with `-D warnings`,
    test, release build, the harness - one command, run by
