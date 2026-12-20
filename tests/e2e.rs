@@ -5,7 +5,7 @@
 //!
 //! `#[ignore]`d by default - it needs a visible, UNLOCKED desktop (a
 //! locked one composites nothing; every pixel check reads black). The
-//! gate runs it: `cargo test --test e2e -- --ignored`. Thirteen scenarios,
+//! gate runs it: `cargo test --test e2e -- --ignored`. Fourteen scenarios,
 //! ~9 s. This header is the one place the count is written down - change
 //! it when you add or remove a scenario. Each `#[test]` is one scenario; each scenario is a sequence of
 //! `check!`s, and every wait names what it is waiting for.
@@ -494,6 +494,49 @@ fn paste_clean() {
             "{doc:?}"
         );
         app.discard_and_close()?;
+        Ok(())
+    });
+}
+
+/// Plain Paste (Ctrl+V) of Windows CRLF clipboard text normalizes to LF in
+/// memory, so saving a new CRLF file writes single CRLF line endings rather
+/// than corrupted `\r\r\n`.
+#[test]
+#[ignore]
+fn paste_crlf_saves_cleanly() {
+    support::run("paste crlf saves cleanly", || {
+        let scratch = support::Scratch::new("paste-crlf")?;
+        let path = scratch.path("rusty-e2e-paste-crlf.txt");
+        let name = path
+            .to_str()
+            .ok_or_else(|| support::Failure("temp path is not UTF-8".into()))?;
+
+        let mut app = App::launch(&[])?;
+        set_clipboard_text("one\r\ntwo\r\nthree")?;
+        app.command(Command::Paste.id());
+        app.wait_dirty()?;
+
+        let doc = app.copy_all()?;
+        check!(
+            "plain Paste normalized CRLF to LF in memory",
+            doc == "one\ntwo\nthree",
+            "{doc:?}"
+        );
+
+        app.command(Command::FileSave.id());
+        let (dialog, edit) = app.expect_file_dialog("the Save As dialog after pasting CRLF")?;
+        win::file_dialog_answer(dialog, edit, name)?;
+        let bytes = wait_for("the saved file to be written", secs(5), || {
+            std::fs::read(&path).ok()
+        })?;
+        app.wait_clean()?;
+        check!(
+            "saving a pasted CRLF document writes single CRLF, not \\r\\r\\n",
+            bytes == b"one\r\ntwo\r\nthree",
+            "{:?}",
+            String::from_utf8_lossy(&bytes)
+        );
+        app.close()?;
         Ok(())
     });
 }

@@ -98,12 +98,13 @@ pub fn handle_char(s: &mut AppState, ch: char) -> Effect {
     Effect::Changed
 }
 
-/// Pastes `text` at the caret, replacing any selection.
+/// Pastes `text` at the caret, replacing any selection. Line endings are
+/// always normalized to LF so the in-memory document invariant holds.
 pub fn handle_paste(s: &mut AppState, text: &str, clean: bool) -> Effect {
     let text = if clean {
         clean_text(text)
     } else {
-        text.to_string()
+        text.replace("\r\n", "\n").replace('\r', "\n")
     };
     if text.is_empty() {
         return Effect::Nothing;
@@ -811,13 +812,33 @@ mod tests {
         assert_eq!(s.caret, 10);
     }
 
-    /// Ordinary paste leaves the text alone.
+    /// Ordinary paste leaves the text alone (other than normalizing line
+    /// endings to LF so the in-memory document invariant holds).
     #[test]
     fn paste_verbatim_is_unchanged() {
         let mut s = doc("[]", 1);
         handle_paste(&mut s, "a\u{00A0}b", false);
         assert_eq!(s.document, "[a\u{00A0}b]");
         assert_eq!(s.caret, 4);
+    }
+
+    /// Plain paste normalizes CRLF and lone CR to LF: the in-memory document
+    /// is always LF so `file::encode` does not write `\r\r\n` on save and
+    /// caret navigation never steps inside a CRLF pair.
+    #[test]
+    fn paste_normalises_crlf_and_lone_cr_to_lf() {
+        let mut s = state();
+        assert_eq!(handle_paste(&mut s, "a\r\nb\rc\nd", false), Effect::Changed);
+        assert_eq!(s.document, "a\nb\nc\nd");
+        assert_eq!((s.caret, s.anchor), (7, 7));
+        assert!(s.dirty);
+
+        // One Left steps across `d`, the next across `\n` (not an orphan `\r`).
+        handle_move(&mut s, Move::Left, false);
+        assert_eq!(s.caret, 6);
+        assert_eq!(handle_backspace(&mut s), Effect::Changed);
+        assert_eq!(s.document, "a\nb\ncd");
+        assert_eq!(s.caret, 5);
     }
 
     // ---- word selection ---------------------------------------------------
