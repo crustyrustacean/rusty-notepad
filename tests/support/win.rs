@@ -98,7 +98,6 @@ pub fn height(r: RECT) -> i32 {
     r.bottom - r.top
 }
 
-#[allow(dead_code)] // the next scenarios assert geometry at the scaled margin
 pub fn dpi(h: HWND) -> u32 {
     // SAFETY: any HWND; 96 if invalid.
     unsafe { GetDpiForWindow(h) }
@@ -213,7 +212,6 @@ pub fn type_text(h: HWND, s: &str) {
     }
 }
 
-#[allow(dead_code)] // the caret-placement scenario is next
 pub fn click(h: HWND, x: i32, y: i32) {
     let lp = LPARAM(((y as isize) << 16) | (x as isize & 0xFFFF));
     post(h, WM_MOUSEMOVE, 0, lp.0);
