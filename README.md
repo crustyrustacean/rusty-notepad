@@ -55,8 +55,10 @@ then `powershell -File tools/gate.ps1 -Installer`.
 ## Usage
 
 ```
-rusty-notepad                 # a new, empty document
-rusty-notepad notes.txt       # open a file
+rusty-notepad                               # a new, empty document
+rusty-notepad notes.txt                     # open a file
+rusty-notepad --width 1000 --height 700     # set initial window size (DIPs)
+rusty-notepad --width=1000 notes.txt        # flags and file in any order
 ```
 
 Or double-click a `.txt` file and choose it under "Open with". The title
@@ -76,7 +78,7 @@ src/win/    the floor: the only tree allowed to name windows::Win32.
             It acts — dialogs, clipboard, files, rendering, the WndProc
             airlock where a message becomes an app call and an Effect
             becomes a Win32 call.
-src/bin/    the bootstrap: the launch path off argv, then win::run
+src/bin/    the bootstrap: parse `app::Config` off argv, then win::run
 tests/      the e2e harness: drives the real window as a `cargo test`
 tools/      gate.ps1 — fmt, clippy -D warnings, test, build, e2e: the
             one command that says "this may leave"

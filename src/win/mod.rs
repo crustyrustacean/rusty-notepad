@@ -37,12 +37,12 @@ use crate::app;
 ///
 /// The window, the menu, or the Direct2D / DirectWrite factory could not
 /// be created.
-pub fn run(
-    window_title: &str,
-    width: i32,
-    height: i32,
-    launch: Option<std::path::PathBuf>,
-) -> Result<()> {
+pub fn run(window_title: &str, config: app::Config) -> Result<()> {
+    let app::Config {
+        width,
+        height,
+        launch,
+    } = config;
     // One app, one window (instance.rs). If another instance is already
     // running, this process hands it the launch path and exits without
     // ever making a window. The mutex is held by `first` for the life of

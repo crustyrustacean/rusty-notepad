@@ -5,6 +5,19 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
+## [Unreleased]
+
+### Added
+
+- **Optional CLI window-size flags (`--width`, `--height`)** via a pure,
+  unit-tested `app::Config::from_args` parser (`src/app/config.rs`). Both
+  `--width 1000` and `--width=1000` forms are accepted alongside an optional
+  positional file path in any order; `--` ends flag parsing so filenames
+  starting with `-` can be opened. Positive values clamp to safe bounds
+  (`200..=10000` × `150..=10000` DIPs); invalid or non-positive values fall
+  back to defaults (`800×500`). Covered by 10 unit tests and the
+  `cli_window_size_and_file` e2e scenario.
+
 ## [0.12.0] - 2026-12-19
 
 The first release through the full loop (`AGENTS.md`): done, gated,

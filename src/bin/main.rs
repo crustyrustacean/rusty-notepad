@@ -13,11 +13,11 @@
 // in release, so error output still has somewhere to go during development.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use rusty_notepad::win;
+use rusty_notepad::{app, win};
 
 fn main() -> rusty_notepad::Result<()> {
-    // A path on the command line is a file to open ("Open with", a
-    // shortcut). Everything after the program's name, if anything.
-    let launch = std::env::args_os().nth(1).map(std::path::PathBuf::from);
-    win::run(rusty_notepad::app::APP_NAME, 800, 500, launch)
+    // Optional flags (`--width`, `--height`) and an optional file path
+    // ("Open with", a shortcut) off argv.
+    let config = app::Config::from_args(std::env::args_os());
+    win::run(app::APP_NAME, config)
 }

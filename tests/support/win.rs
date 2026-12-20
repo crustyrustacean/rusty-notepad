@@ -15,7 +15,7 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID, GetWindowRect,
     GetWindowThreadProcessId, IDCANCEL, IDNO, IDOK, IDYES, IsWindow, IsWindowVisible, PostMessageW,
     SendMessageW, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_NULL, WM_SETTEXT,
@@ -77,6 +77,15 @@ pub fn client_rect(h: HWND) -> RECT {
     unsafe {
         let mut r = RECT::default();
         let _ = GetClientRect(h, &mut r);
+        r
+    }
+}
+
+pub fn window_rect(h: HWND) -> RECT {
+    // SAFETY: out-param; failure leaves the zeroed RECT.
+    unsafe {
+        let mut r = RECT::default();
+        let _ = GetWindowRect(h, &mut r);
         r
     }
 }

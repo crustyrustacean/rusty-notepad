@@ -5,7 +5,7 @@
 //!
 //! `#[ignore]`d by default - it needs a visible, UNLOCKED desktop (a
 //! locked one composites nothing; every pixel check reads black). The
-//! gate runs it: `cargo test --test e2e -- --ignored`. Fourteen scenarios,
+//! gate runs it: `cargo test --test e2e -- --ignored`. Fifteen scenarios,
 //! ~9 s. This header is the one place the count is written down - change
 //! it when you add or remove a scenario. Each `#[test]` is one scenario; each scenario is a sequence of
 //! `check!`s, and every wait names what it is waiting for.
@@ -848,6 +848,87 @@ fn single_instance() {
         })?;
 
         first.discard_and_close()?;
+        Ok(())
+    });
+}
+
+/// Optional CLI flags (`--width`, `--height`, and `--key=value`) size the
+/// window in DIPs (scaled by its monitor's DPI) while still letting a
+/// positional path open a file.
+#[test]
+#[ignore]
+fn cli_window_size_and_file() {
+    support::run("cli window size and file", || {
+        let scratch = support::Scratch::new("cli-size")?;
+        let path = scratch.path("sized.txt");
+        std::fs::write(&path, "hello sized")?;
+
+        // 1. Separate flags + positional file path.
+        let mut app = App::launch(&[
+            std::ffi::OsStr::new("--width"),
+            std::ffi::OsStr::new("640"),
+            std::ffi::OsStr::new("--height"),
+            std::ffi::OsStr::new("420"),
+            path.as_os_str(),
+        ])?;
+        let scale = win::dpi(app.hwnd) as f32 / 96.0;
+        let expected_w = (640.0 * scale) as i32;
+        let expected_h = (420.0 * scale) as i32;
+        let rect = win::window_rect(app.hwnd);
+        check!(
+            "--width 640 sizes the window width to 640 DIPs",
+            win::width(rect) == expected_w,
+            "got {}, expected {expected_w} (dpi scale {scale})",
+            win::width(rect)
+        );
+        check!(
+            "--height 420 sizes the window height to 420 DIPs",
+            win::height(rect) == expected_h,
+            "got {}, expected {expected_h} (dpi scale {scale})",
+            win::height(rect)
+        );
+        check!(
+            "the positional file path still opens alongside flags",
+            app.title() == format!("sized.txt {DASH} Rusty NotePad"),
+            "got {:?}",
+            app.title()
+        );
+        let doc = app.copy_all()?;
+        check!(
+            "the opened file's text is loaded",
+            doc == "hello sized",
+            "got {doc:?}"
+        );
+        app.close()?;
+
+        // 2. `--width=N` / `--height=N` form with no file.
+        let mut app = App::launch(&[
+            std::ffi::OsStr::new("--width=520"),
+            std::ffi::OsStr::new("--height=360"),
+        ])?;
+        let scale = win::dpi(app.hwnd) as f32 / 96.0;
+        let expected_w = (520.0 * scale) as i32;
+        let expected_h = (360.0 * scale) as i32;
+        let rect = win::window_rect(app.hwnd);
+        check!(
+            "--width=520 sizes the window width to 520 DIPs",
+            win::width(rect) == expected_w,
+            "got {}, expected {expected_w} (dpi scale {scale})",
+            win::width(rect)
+        );
+        check!(
+            "--height=360 sizes the window height to 360 DIPs",
+            win::height(rect) == expected_h,
+            "got {}, expected {expected_h} (dpi scale {scale})",
+            win::height(rect)
+        );
+        check!(
+            "with no file, the document is Untitled",
+            app.title() == format!("Untitled {DASH} Rusty NotePad"),
+            "got {:?}",
+            app.title()
+        );
+        app.close()?;
         Ok(())
     });
 }

@@ -14,6 +14,7 @@
 
 mod clean;
 mod command;
+mod config;
 mod consent;
 mod edit;
 mod notice;
@@ -24,6 +25,9 @@ mod view;
 
 pub use clean::clean_text;
 pub use command::{Command, MENU, Menu, MenuItem};
+pub use config::{
+    Config, DEFAULT_HEIGHT, DEFAULT_WIDTH, MAX_HEIGHT, MAX_WIDTH, MIN_HEIGHT, MIN_WIDTH,
+};
 pub use consent::{Consent, ConsentOutcome, Pending, Verdict, discard_verdict, handle_consent};
 pub use edit::{
     Move, byte_offset, char_count, char_index_at, handle_backspace, handle_char, handle_click,
