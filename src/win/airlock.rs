@@ -187,7 +187,7 @@ fn wndproc_inner(
                 let (effect, title) = b
                     .with_bundle(|b| {
                         b.caret_visible = true;
-                        dispatch_command(hwnd, b, command)
+                        (app::handle_command(&mut b.state, command), b.state.title())
                     })
                     .unwrap_or((Effect::Nothing, String::new()));
                 execute(hwnd, effect, &title);
@@ -852,35 +852,32 @@ fn finish_caret_move(hwnd: HWND, b: &mut WindowBundle, effect: Effect) {
     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
 }
 
-fn dispatch_command(hwnd: HWND, b: &mut WindowBundle, command: Command) -> (Effect, String) {
-    // Paste needs the clipboard's text before the app can act, and
-    // clipboard calls can reenter the window procedure, so the borrow
-    // ends here and state is re-read after.
-    if let Some(clean) = match command {
-        Command::Paste => Some(false),
-        Command::PasteClean => Some(true),
-        _ => None,
-    } {
-        let text = match clipboard::get_text(hwnd) {
-            // Open, but no text: nothing to paste, not an error.
-            Ok(None) => return (Effect::Nothing, String::new()),
-            Ok(Some(text)) => text,
-            // Busy: the user should know why Paste did nothing.
-            Err(e) => {
-                let incident = match clipboard::classify(&e) {
-                    Some(clipboard::ClipboardError::Busy) => app::Incident::ClipboardBusy,
-                    None => app::Incident::ClipboardFailed { operation: "Paste" },
-                };
-                return (Effect::Report(app::describe(&incident)), b.state.title());
-            }
-        };
-        return (
-            app::handle_paste(&mut b.state, &text, clean),
-            b.state.title(),
-        );
-    }
-    let effect = app::handle_command(&mut b.state, command);
-    (effect, b.state.title())
+/// Edit > Paste / Paste Clean: reads the clipboard with NO bundle borrow
+/// live (clipboard calls can pump/re-enter WndProc), then fetches a fresh
+/// `bundle(hwnd)` to apply the text or report a clipboard error.
+fn paste_clipboard(hwnd: HWND, clean: bool) {
+    let read = clipboard::get_text(hwnd);
+    let (effect, title) = match read {
+        // Open, but no text: nothing to paste, not an error.
+        Ok(None) => return,
+        Ok(Some(text)) => bundle(hwnd)
+            .with_bundle(|b| {
+                (
+                    app::handle_paste(&mut b.state, &text, clean),
+                    b.state.title(),
+                )
+            })
+            .unwrap_or((Effect::Nothing, String::new())),
+        // Busy: the user should know why Paste did nothing.
+        Err(e) => {
+            let incident = match clipboard::classify(&e) {
+                Some(clipboard::ClipboardError::Busy) => app::Incident::ClipboardBusy,
+                None => app::Incident::ClipboardFailed { operation: "Paste" },
+            };
+            (Effect::Report(app::describe(&incident)), String::new())
+        }
+    };
+    execute(hwnd, effect, &title);
 }
 
 /// Copies the title out of the state (a pure function of it, `app::title`)
@@ -927,6 +924,7 @@ fn execute(hwnd: HWND, effect: Effect, title: &str) {
         Effect::OpenDocument => open_file(hwnd),
         Effect::SaveDocument => save_file(hwnd),
         Effect::SaveDocumentAs => save_file_as(hwnd),
+        Effect::Paste { clean } => paste_clipboard(hwnd, clean),
         Effect::Quit => close(hwnd),
         Effect::CopyToClipboard(text) => {
             // The clipboard is shared; a failure here is not worth a dialog.

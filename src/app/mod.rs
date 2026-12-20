@@ -217,6 +217,11 @@ pub enum Effect {
     SaveDocumentAs,
     /// Put this text on the clipboard.
     CopyToClipboard(String),
+    /// Read text from the clipboard and pass it to `handle_paste`. Executed
+    /// borrow-free in the floor because clipboard calls can re-enter WndProc.
+    Paste {
+        clean: bool,
+    },
     Quit,
 }
 
@@ -248,8 +253,10 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
             None => Effect::Nothing,
             Some(_) => Effect::CopyToClipboard(s.selected_text().to_string()),
         },
-        // The floor reads the clipboard first and calls `handle_paste` instead.
-        Command::Paste | Command::PasteClean => Effect::Nothing,
+        // The floor reads the clipboard borrow-free in `execute` and calls
+        // `handle_paste` with the result.
+        Command::Paste => Effect::Paste { clean: false },
+        Command::PasteClean => Effect::Paste { clean: true },
         // The box is platform work; the WORDS are the app's, as an owned
         // Notice ([PAIN] #21, handled by construction, as ever).
         Command::About => Effect::Report(about()),
@@ -500,6 +507,24 @@ mod tests {
         let mut s = doc("hello", 2);
         assert_eq!(handle_command(&mut s, Command::Cut), Effect::Nothing);
         assert_eq!(s.document, "hello");
+    }
+
+    /// Paste and Paste Clean are platform work (reading the clipboard may
+    /// re-enter WndProc), so the app returns an `Effect` and the floor
+    /// executes it borrow-free before calling `handle_paste`.
+    #[test]
+    fn paste_commands_request_clipboard_read_as_effects() {
+        let mut s = doc("hello", 5);
+        assert_eq!(
+            handle_command(&mut s, Command::Paste),
+            Effect::Paste { clean: false }
+        );
+        assert_eq!(
+            handle_command(&mut s, Command::PasteClean),
+            Effect::Paste { clean: true }
+        );
+        assert_eq!(s.document, "hello");
+        assert!(!s.dirty);
     }
 
     #[test]
