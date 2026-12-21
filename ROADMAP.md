@@ -35,6 +35,7 @@ Every phase follows the loop in [`AGENTS.md`](AGENTS.md): app layer decides (pur
 - **`Edit > Time/Date` (`F5`):** Insert locale-formatted time and date at the caret (`GetTimeFormatEx` / `GetDateFormatEx`).
 - **`.LOG` auto-timestamp:** Opening a file whose first line is `.LOG` appends a newline + timestamp and moves the caret to the end.
 - **Drag-and-drop file open:** `DragAcceptFiles` + `WM_DROPFILES`, gated through `may_discard` just like `WM_COPYDATA`.
+- **`Help` menu (`#18`, `#19`):** Offline `Help > Keyboard Shortcuts` dialog generated from `Command::ALL` (`#18`), plus `Help > View Help` (`F1`) and `Help > Report an Issue` opening URLs in the default browser via `ShellExecuteW` (`#19`).
 - **Settings persistence:** Remember window size/position, Word Wrap, Font, and Status Bar preference across launches (under `HKCU` or `%AppData%`).
 
 ## Phase 5 — Printing
