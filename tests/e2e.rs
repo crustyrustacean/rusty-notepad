@@ -584,6 +584,19 @@ fn selection_highlight() {
         let line = "the quick brown fox jumps over the lazy dog";
         let sel = app.copy_selection(|t| line.starts_with(t) && t.len() < line.len())?;
         check!("the drag selected something", !sel.is_empty(), "{sel:?}");
+
+        // Dragging LEFT past the client edge (negative x under SetCapture)
+        // must select back to the start of the line, not wrap to 65535 and
+        // select to the end.
+        set_clipboard_text("")?;
+        win::drag(app.hwnd, x1, y, -20, y, 4);
+        let left_sel = app.copy_selection(|t| !t.is_empty())?;
+        check!(
+            "dragging past the left edge selects to the start, not the end",
+            line.starts_with(&left_sel) && left_sel.len() < line.len(),
+            "got {left_sel:?}"
+        );
+
         app.discard_and_close()?;
         Ok(())
     });

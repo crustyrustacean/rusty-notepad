@@ -807,10 +807,18 @@ fn move_vertical(b: &mut WindowBundle, up: bool, extend: bool) -> Effect {
 }
 use super::clipboard;
 
+/// Unpacks signed 16-bit client coordinates from a mouse message's `lparam`
+/// (`GET_X_LPARAM` / `GET_Y_LPARAM`). Mouse capture delivers negative
+/// coordinates when dragging above or left of the client area.
+fn mouse_px(lparam: LPARAM) -> (i32, i32) {
+    let px = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
+    let py = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+    (px, py)
+}
+
 /// Client-area pixel coordinates of a mouse message, as DIPs.
 fn client_dips(hwnd: HWND, b: &BundlePtr, lparam: LPARAM) -> (f32, f32) {
-    let px = (lparam.0 & 0xFFFF) as u16 as i32;
-    let py = ((lparam.0 >> 16) & 0xFFFF) as u16 as i32;
+    let (px, py) = mouse_px(lparam);
     // The window's DPI: the renderer's if it has a target, else the window's.
     let dpi = b
         .with_bundle(|b| b.renderer.dpi(hwnd))
@@ -948,8 +956,9 @@ fn execute(hwnd: HWND, effect: Effect, title: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::decode_copydata;
+    use super::{decode_copydata, mouse_px};
     use std::path::{Path, PathBuf};
+    use windows::Win32::Foundation::LPARAM;
 
     /// `a` / `b` / `c` joined with the platform separator - no escape
     /// sequences in this file at all.
@@ -987,5 +996,17 @@ mod tests {
         let mut bytes = p.as_bytes().to_vec();
         bytes.push(0);
         assert_eq!(decode_copydata(&bytes).as_deref(), Some(Path::new(&p)));
+    }
+
+    /// Mouse capture delivers negative 16-bit client coordinates when dragging
+    /// above or left of the client area; unpacking must sign-extend them.
+    #[test]
+    fn mouse_px_sign_extends_negative_coordinates() {
+        let pack =
+            |x: i16, y: i16| LPARAM((((y as u16 as usize) << 16) | (x as u16 as usize)) as isize);
+        assert_eq!(mouse_px(pack(120, 45)), (120, 45));
+        assert_eq!(mouse_px(pack(-1, -20)), (-1, -20));
+        assert_eq!(mouse_px(pack(-300, 15)), (-300, 15));
+        assert_eq!(mouse_px(pack(0, -1)), (0, -1));
     }
 }
