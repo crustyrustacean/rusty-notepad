@@ -24,7 +24,9 @@ Win32 API underneath, and nothing else.
 - **Keys** — Ctrl+S save, Ctrl+Shift+S save as, Ctrl+X/C/V cut, copy,
   paste, Ctrl+Shift+V paste clean, Ctrl+A select all. The menu shows them.
 
-Not yet: undo/redo, a scrollbar control, horizontal scroll.
+Not yet: undo/redo, a scrollbar control, horizontal scroll, find/replace,
+printing — see [`ROADMAP.md`](ROADMAP.md) for the full plan toward
+Windows 2000–10 classic Notepad parity.
 
 ## Install
 
@@ -87,7 +89,8 @@ tools/      gate.ps1 — fmt, clippy -D warnings, test, build, e2e: the
 The app never touches the OS. Handlers return `Effect`s — *copy this*,
 *ask before discarding*, *quit* — and the floor executes them. Owned
 data crosses every boundary; the window is a pure function of the app
-state. The map of every module is in `AGENTS.md`.
+state. The map of every module is in [`CONTRIBUTING.md`](CONTRIBUTING.md)
+and [`AGENTS.md`](AGENTS.md).
 
 **The e2e harness** (`tests/e2e.rs`) launches the release exe and drives
 the real window: types, answers dialogs, reads pixels and the clipboard,
@@ -103,10 +106,11 @@ cargo test --test e2e -- --ignored      # just the harness
 
 ## Contributing
 
-`AGENTS.md` is the short version of how work happens here: the loop a
-change goes around (do it, gate it, test it locally, polish it, release
-it), the rules a change is most likely to trip over, and where everything
-lives. Start there.
+Start with [`CONTRIBUTING.md`](CONTRIBUTING.md) for setup, the module
+map, and the step-by-step walkthrough for adding a feature (`src/app/` →
+`Effect` → `src/win/airlock.rs` → `src/win/`, unit tests, e2e harness,
+gate). See [`ROADMAP.md`](ROADMAP.md) for what is planned next, and
+[`AGENTS.md`](AGENTS.md) for the release loop and AI-agent workflow.
 
 ## License
 
