@@ -6,6 +6,11 @@ Win32 API underneath, and nothing else.
 
 ![Windows 10+](https://img.shields.io/badge/Windows-10%2B-0078D6) ![version](https://img.shields.io/badge/version-0.13.0-0078D6) ![license](https://img.shields.io/badge/license-MPL--2.0-orange)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshot-dark.png">
+  <img alt="Rusty NotePad" src="assets/screenshot-light.png" width="680">
+</picture>
+
 ## Features
 
 - **Editing** — a caret you can click into the middle of text; selection
