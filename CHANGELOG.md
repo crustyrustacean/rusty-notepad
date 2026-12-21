@@ -5,18 +5,52 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
-## [Unreleased]
+## [0.13.0] - 2026-12-20
+
+The CLI window-size and high-priority bug-fix release: optional
+`--width`/`--height` startup flags, plus fixes for all four High
+findings from the codebase audit (plain Paste CRLF corruption, Paste
+reentrancy, theme-flip title wipe, and drag-selection negative
+coordinates).
 
 ### Added
 
-- **Optional CLI window-size flags (`--width`, `--height`)** via a pure,
-  unit-tested `app::Config::from_args` parser (`src/app/config.rs`). Both
-  `--width 1000` and `--width=1000` forms are accepted alongside an optional
-  positional file path in any order; `--` ends flag parsing so filenames
-  starting with `-` can be opened. Positive values clamp to safe bounds
-  (`200..=10000` × `150..=10000` DIPs); invalid or non-positive values fall
-  back to defaults (`800×500`). Covered by 10 unit tests and the
+- **Optional CLI window-size flags (`--width`, `--height`)** (`26b92fc`)
+  via a pure, unit-tested `app::Config::from_args` parser
+  (`src/app/config.rs`). Both `--width 1000` and `--width=1000` forms
+  are accepted alongside an optional positional file path in any order;
+  `--` ends flag parsing so filenames starting with `-` can be opened.
+  Positive values clamp to safe bounds (`200..=10000` × `150..=10000`
+  DIPs); invalid or non-positive values fall back to defaults
+  (`800×500`). Covered by 10 unit tests and the
   `cli_window_size_and_file` e2e scenario.
+
+### Fixed
+
+- **Plain Paste (`Ctrl+V`) normalizes CRLF and lone CR to LF**
+  (`ab5cc91`, #3). `handle_paste(..., clean: false)` previously inserted
+  Windows `\r\n` verbatim into `AppState::document`, violating the
+  in-memory LF invariant so saving wrote `\r\r\n` and caret navigation
+  stepped inside CRLF pairs. Covered by
+  `paste_normalises_crlf_and_lone_cr_to_lf` (unit) and
+  `paste_crlf_saves_cleanly` (e2e).
+- **Paste reads the clipboard borrow-free via `Effect::Paste`**
+  (`05cf0a9`, #2). `WM_COMMAND` previously called `clipboard::get_text`
+  inside `with_bundle`, holding `&mut WindowBundle` across a call that
+  can re-enter `wndproc`. `Command::Paste` and `Command::PasteClean` now
+  return `Effect::Paste { clean }`, `dispatch_command` is removed, and
+  `execute` reads the clipboard before fetching a fresh `bundle(hwnd)`.
+- **System theme change preserves the window title** (`65aab9b`, #4).
+  `WM_SETTINGCHANGE` previously passed `""` to `execute(hwnd, effect,
+  "")`, blanking the title bar on a live light/dark or High Contrast
+  flip. Covered by `theme_follows_system` (e2e).
+- **Drag-selection sign-extends negative mouse coordinates**
+  (`9dbaae2`, #5). `client_dips` previously zero-extended 16-bit
+  coordinates (`as u16 as i32`), turning `-20` into `65516` under
+  `SetCapture` so dragging past the left or top edge snapped selection to
+  the far end. Extracted `mouse_px(lparam)` (`as u16 as i16 as i32`),
+  covered by `mouse_px_sign_extends_negative_coordinates` (unit) and
+  `selection_highlight` (e2e).
 
 ## [0.12.0] - 2026-12-19
 
