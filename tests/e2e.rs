@@ -645,6 +645,7 @@ fn theme_follows_system_scenario() -> support::Result<()> {
     };
     let app = App::launch(&[])?;
     let want_dark = !original_light;
+    let title_before = app.title();
     let paper_before = app.paper()?;
     let chrome_before = app.chrome_dark();
     check!(
@@ -671,6 +672,12 @@ fn theme_follows_system_scenario() -> support::Result<()> {
         chrome == !want_dark,
         "wanted {}, got {chrome}",
         !want_dark
+    );
+    check!(
+        "the title survives a theme change",
+        app.title() == title_before,
+        "before {title_before:?}, after {:?}",
+        app.title()
     );
     Ok(())
 }

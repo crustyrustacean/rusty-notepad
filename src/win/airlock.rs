@@ -427,18 +427,20 @@ fn wndproc_inner(
                 Some("ImmersiveColorSet" | "Accessibility" | "HighContrast")
             ) {
                 let choice = super::theme::read();
-                let effect = b.with_bundle(|b| app::handle_settings_changed(&mut b.state, choice));
-                if let Some(effect) = effect {
+                let result = b.with_bundle(|b| {
+                    let effect = app::handle_settings_changed(&mut b.state, choice);
+                    let dark = app::wants_dark_chrome(b.state.theme);
+                    (effect, dark, b.state.title())
+                });
+                if let Some((effect, dark, title)) = result {
                     // The chrome follows the PALETTE, and the palette is
                     // the app's: the policy is app::wants_dark_chrome, the
                     // mechanism is here. Read the resolved palette back
                     // out of the state, never the raw probe. [PAIN] #38:
                     // send BOTH values - once only `true` was sent, so a
                     // dark -> light flip left the title bar dark.
-                    if let Some(dark) = b.with_bundle(|b| app::wants_dark_chrome(b.state.theme)) {
-                        super::theme::set_dark_mode(hwnd, dark);
-                    }
-                    execute(hwnd, effect, "");
+                    super::theme::set_dark_mode(hwnd, dark);
+                    execute(hwnd, effect, &title);
                 }
             }
             // SAFETY: the default action for any message is always sound.
