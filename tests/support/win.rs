@@ -15,10 +15,10 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID, GetWindowRect,
-    GetWindowThreadProcessId, IDCANCEL, IDNO, IDOK, IDYES, IsWindow, IsWindowVisible, PostMessageW,
-    SendMessageW, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NULL, WM_SETTEXT,
+    EnumChildWindows, EnumWindows, GUITHREADINFO, GetClassNameW, GetClientRect, GetDlgCtrlID,
+    GetGUIThreadInfo, GetWindowRect, GetWindowThreadProcessId, IDCANCEL, IDNO, IDOK, IDYES,
+    IsWindow, IsWindowVisible, PostMessageW, SendMessageW, WM_COMMAND, WM_GETTEXT,
+    WM_GETTEXTLENGTH, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_SETTEXT,
 };
 
 /// Once per process, before any window call: per-monitor-v2, the same as
@@ -236,6 +236,49 @@ pub fn drag(h: HWND, x0: i32, y0: i32, x1: i32, y1: i32, steps: u32) {
 /// A menu command by id.
 pub fn command(h: HWND, id: u32) {
     post(h, WM_COMMAND, id as usize, 0);
+}
+/// A left press at client (x, y), physical pixels, WITHOUT the release.
+/// The start of a drag; pair with `button_up`. Fenced, so the next
+/// step's messages queue strictly after it.
+pub fn button_down(h: HWND, x: i32, y: i32) {
+    let lp = LPARAM(((y as isize) << 16) | (x as isize & 0xFFFF));
+    post(h, WM_MOUSEMOVE, 0, lp.0);
+    post(h, WM_LBUTTONDOWN, 1, lp.0); // MK_LBUTTON
+    fence(h);
+}
+
+/// A pointer move to client (x, y), physical pixels. The body of a drag.
+pub fn mouse_move(h: HWND, x: i32, y: i32) {
+    let lp = LPARAM(((y as isize) << 16) | (x as isize & 0xFFFF));
+    post(h, WM_MOUSEMOVE, 1, lp.0); // MK_LBUTTON: dragging
+    fence(h);
+}
+
+/// A left release at client (x, y), physical pixels. The end of a drag.
+pub fn button_up(h: HWND, x: i32, y: i32) {
+    let lp = LPARAM(((y as isize) << 16) | (x as isize & 0xFFFF));
+    post(h, WM_LBUTTONUP, 0, lp.0);
+    fence(h);
+}
+
+/// Which window of this thread holds the mouse capture, if any - and
+/// None when none does. GetGUIThreadInfo is the OS's answer, not the
+/// app's: a posted WM_LBUTTONDOWN never sets capture (PostMessage
+/// bypasses the input machinery), so a scenario that must claim
+/// capture says so only through this probe, and a real pointer is a
+/// try-by-hand (the boilerplate's known-gap note).
+pub fn capture_holder(pid: u32) -> Option<HWND> {
+    // SAFETY: a plain query; the struct is ours, cbSize first, as the
+    // call requires.
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` is a live, writable GUITHREADINFO for the call.
+    unsafe { GetGUIThreadInfo(0, &mut info) }.ok()?;
+    let h = info.hwndCapture;
+    // Not ours, or none: the caller wants OUR capture state only.
+    (h != HWND::default() && pid_of(h) == pid).then_some(h)
 }
 
 /// WM_CLOSE.

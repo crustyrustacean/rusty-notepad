@@ -112,7 +112,6 @@ pub fn run(window_title: &str, config: app::Config) -> Result<()> {
         renderer: d2d::D2dRenderer::new()?,
         caret_visible: true,
         focused: false,
-        selecting: false,
     });
 
     let raw_bundle: *mut airlock::WindowBundle = Box::into_raw(bundle);

@@ -360,6 +360,27 @@ impl App {
     pub fn command(&self, id: u32) {
         win::command(self.hwnd, id);
     }
+    /// A left press at client (x, y), physical pixels, WITHOUT the
+    /// release: the start of a drag. Pair with `button_up`.
+    pub fn button_down(&self, x: i32, y: i32) {
+        win::button_down(self.hwnd, x, y);
+    }
+
+    /// A pointer move to client (x, y) - the body of a drag.
+    pub fn mouse_move(&self, x: i32, y: i32) {
+        win::mouse_move(self.hwnd, x, y);
+    }
+
+    /// A left release at client (x, y): the end of a drag.
+    pub fn button_up(&self, x: i32, y: i32) {
+        win::button_up(self.hwnd, x, y);
+    }
+
+    /// The window of THIS process holding the mouse capture, if any -
+    /// the OS's answer (GetGUIThreadInfo), not the app's.
+    pub fn capture_holder(&self) -> Option<HWND> {
+        win::capture_holder(self.pid)
+    }
 
     pub fn client_rect(&self) -> windows::Win32::Foundation::RECT {
         win::client_rect(self.hwnd)

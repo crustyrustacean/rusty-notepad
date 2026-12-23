@@ -5,7 +5,7 @@
 //!
 //! `#[ignore]`d by default - it needs a visible, UNLOCKED desktop (a
 //! locked one composites nothing; every pixel check reads black). The
-//! gate runs it: `cargo test --test e2e -- --ignored`. Fifteen scenarios,
+//! gate runs it: `cargo test --test e2e -- --ignored`. Sixteen scenarios,
 //! ~9 s. This header is the one place the count is written down - change
 //! it when you add or remove a scenario. Each `#[test]` is one scenario; each scenario is a sequence of
 //! `check!`s, and every wait names what it is waiting for.
@@ -647,6 +647,77 @@ fn click_places_caret() {
 #[ignore]
 fn theme_follows_system() {
     support::run("theme follows system", theme_follows_system_scenario);
+}
+/// The selection drag's lifecycle on the real window: a press starts it,
+/// moves carry it, the release ends it - and after the release, a move
+/// with no button does NOT extend it. That last claim is the one only a
+/// real sequence can make: `selecting` sticky after Up would turn every
+/// later mouse move into a selection. Capture itself cannot be proven
+/// here: PostMessage bypasses the input machinery, so the capture the
+/// press takes is never observed by `capture_holder` - the probe is
+/// asserted only for the negative (no capture when idle), and a real
+/// pointer is a try-by-hand, as in the boilerplate.
+#[test]
+#[ignore]
+fn selection_drag_lifecycle() {
+    support::run("selection drag lifecycle", || {
+        let mut app = App::launch(&[])?;
+        let line = "alpha bravo charlie delta echo";
+        app.type_text(line);
+        let bbox = app.text_bbox()?;
+        let scale = win::dpi(app.hwnd) as f32 / 96.0;
+        let y = (bbox.top + bbox.bottom) / 2;
+        let x0 = bbox.left + 2;
+
+        // No capture before anything is pressed.
+        check!(
+            "no capture while idle",
+            app.capture_holder().is_none(),
+            "found {:?}",
+            app.capture_holder()
+        );
+
+        // Press on the line's first glyph, drag right, release INSIDE.
+        app.button_down(x0, y);
+        app.mouse_move(bbox.left + (60.0 * scale) as i32, y);
+        app.button_up(bbox.left + (60.0 * scale) as i32, y);
+        let sel = app.copy_selection(|t| line.starts_with(t))?;
+        check!(
+            "the drag selected a prefix of the line",
+            !sel.is_empty() && line.starts_with(&sel),
+            "{sel:?}"
+        );
+
+        // After the release, a move with no button must not extend.
+        // Copy first: if the move DID extend, the clipboard changes.
+        set_clipboard_text("")?;
+        app.mouse_move(bbox.left + (120.0 * scale) as i32, y);
+        app.sync();
+        let still = win::clipboard_text().unwrap_or_default();
+        check!(
+            "a move after the release does not extend the selection",
+            still.is_empty(),
+            "got {still:?} - selecting stuck"
+        );
+
+        // Drag out through the LEFT edge and back: the selection must
+        // end at the line's start, never wrap (the captured drag posts
+        // negative client coordinates, which must sign-extend, and the
+        // released drag must leave the selection as it was).
+        app.button_down(bbox.left + (60.0 * scale) as i32, y);
+        app.mouse_move(-20, y);
+        app.mouse_move(x0, y);
+        app.button_up(x0, y);
+        let edge_sel = app.copy_selection(|t| !t.is_empty())?;
+        check!(
+            "the out-and-back drag selects from the very start",
+            line.starts_with(&edge_sel) && edge_sel.len() < line.len(),
+            "{edge_sel:?}"
+        );
+
+        app.discard_and_close()?;
+        Ok(())
+    });
 }
 
 fn theme_follows_system_scenario() -> support::Result<()> {

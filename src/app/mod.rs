@@ -30,9 +30,9 @@ pub use config::{
 };
 pub use consent::{Consent, ConsentOutcome, Pending, Verdict, discard_verdict, handle_consent};
 pub use edit::{
-    Move, byte_offset, char_count, char_index_at, handle_backspace, handle_char, handle_click,
-    handle_code_unit, handle_delete, handle_double_click, handle_drag, handle_move, handle_paste,
-    word_bounds,
+    Move, byte_offset, char_count, char_index_at, handle_backspace, handle_capture_lost,
+    handle_char, handle_click, handle_code_unit, handle_delete, handle_double_click, handle_drag,
+    handle_drag_end, handle_move, handle_paste, word_bounds,
 };
 pub use notice::{Incident, Notice, Question, Severity, about, describe};
 pub use theme::{
@@ -74,6 +74,11 @@ pub struct AppState {
     /// The palette the window paints with. Decided by `theme_for` from
     /// what the floor probed; a pure function of the settings.
     pub theme: Theme,
+    /// A pointer drag is in progress: a press started a selection and
+    /// moves extend it until an Up, an Escape, or CaptureLost ends it.
+    /// App meaning, so it lives HERE - the floor only executes what the
+    /// app asks for and reports what the OS does.
+    pub dragging: bool,
     /// A question is being asked: what we were trying to do when the
     /// dirty document stopped us. The app remembers it (not the floor),
     /// so the answer is matched against the app's own memory and a
@@ -226,6 +231,12 @@ pub enum Effect {
     Paste {
         clean: bool,
     },
+    /// Take (true) or release (false) the mouse capture. The floor's
+    /// call, the app's decision: a drag the app started asks for the
+    /// capture so moves keep arriving outside the client area, and an
+    /// ending asks for the release. Windows may take it back first -
+    /// the floor reports that as `PointerEvent::CaptureLost`.
+    Capture(bool),
     Quit,
 }
 

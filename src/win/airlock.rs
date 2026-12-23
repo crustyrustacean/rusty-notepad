@@ -44,8 +44,6 @@ pub struct WindowBundle {
     /// Presentation-only: whether the caret is drawn this frame.
     pub caret_visible: bool,
     pub focused: bool,
-    /// A left-button drag is in progress, extending the selection.
-    pub selecting: bool,
 }
 
 const CARET_TIMER_ID: usize = 1;
@@ -284,22 +282,19 @@ fn wndproc_inner(
                     let effect = if msg == WM_LBUTTONDBLCLK {
                         app::handle_double_click(&mut b.state, index)
                     } else {
+                        // A plain press starts a drag; the effect asks for
+                        // the capture, executed below with the state back.
                         app::handle_click(&mut b.state, index, extend)
                     };
                     finish_caret_move(hwnd, b, effect);
                 }
-                b.selecting = true;
             });
-            // Capture so the drag continues when the pointer leaves the
-            // window, and so the matching BUTTONUP reaches us regardless.
-            // SAFETY: `hwnd` is a valid window of this thread.
-            let _ = unsafe { SetCapture(hwnd) };
             Ok(LRESULT(0))
         }
 
         WM_MOUSEMOVE => {
-            let selecting = b.with_bundle(|b| b.selecting).unwrap_or(false);
-            if selecting && let Some(utf16) = hit_test(hwnd, b, lparam) {
+            let dragging = b.with_bundle(|b| b.state.dragging).unwrap_or(false);
+            if dragging && let Some(utf16) = hit_test(hwnd, b, lparam) {
                 b.with_bundle(|b| {
                     let index = app::char_index_at(&b.state, utf16 as usize);
                     let effect = app::handle_drag(&mut b.state, index);
@@ -310,20 +305,14 @@ fn wndproc_inner(
         }
 
         WM_LBUTTONUP => {
-            let selecting = b
-                .with_bundle(|b| std::mem::take(&mut b.selecting))
-                .unwrap_or(false);
-            if selecting {
-                // SAFETY: only the window that holds the capture is released;
-                // a window without capture is a no-op.
-                let _ = unsafe { ReleaseCapture() };
-            }
+            decide(hwnd, app::handle_drag_end);
             Ok(LRESULT(0))
         }
 
         WM_CAPTURECHANGED => {
-            // Capture was taken away (another window, a menu); end the drag.
-            b.with_bundle(|b| b.selecting = false);
+            // Capture was taken away (another window, a menu); the app
+            // ends the drag on its own terms.
+            decide(hwnd, app::handle_capture_lost);
             Ok(LRESULT(0))
         }
 
@@ -946,6 +935,22 @@ fn execute_one(hwnd: HWND, effect: Effect) {
         Effect::SaveDocumentAs => save_file_as(hwnd),
         Effect::Paste { clean } => paste_clipboard(hwnd, clean),
         Effect::Quit => close(hwnd),
+        Effect::Capture(take) => {
+            // Mouse capture, for a drag that leaves the client area: with
+            // it, the window keeps receiving WM_MOUSEMOVE and the matching
+            // WM_LBUTTONUP wherever the pointer is. Released when the app
+            // says the drag is over; WM_CAPTURECHANGED tells the app if
+            // Windows took it back first (so drag state cannot stick).
+            if take {
+                // SAFETY: plain Win32 call; any window of this thread may
+                // take the capture. Fails harmlessly if it is not ours to take.
+                let _ = unsafe { SetCapture(hwnd) };
+            } else {
+                // SAFETY: only the window holding the capture releases it;
+                // a window without capture is a no-op.
+                let _ = unsafe { ReleaseCapture() };
+            }
+        }
         Effect::CopyToClipboard(text) => {
             // The clipboard is shared; a failure here is not worth a dialog.
             // (The typed-errors item gives this a Report instead of `let _`.)

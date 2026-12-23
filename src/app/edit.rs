@@ -290,18 +290,43 @@ impl WordClass {
 }
 
 /// A mouse click at char `index`. With Shift it extends the selection.
+/// A plain press ALSO starts a drag: the capture is taken now (the
+/// selection may continue outside the window), and moves extend the
+/// selection until the release - or until Windows takes the capture
+/// back, which arrives as [`handle_capture_lost`].
 pub fn handle_click(s: &mut AppState, index: usize, extend: bool) -> Effects {
     s.move_caret(index, extend);
     s.goal_x = None;
-    Effects::one(Effect::CaretMoved)
+    if extend {
+        // A Shift-press extends an existing selection; it is not the
+        // start of a drag, so no capture is taken.
+        Effects::one(Effect::CaretMoved)
+    } else {
+        s.dragging = true;
+        Effects::many([Effect::Capture(true), Effect::CaretMoved])
+    }
 }
 
-/// The mouse moved to char `index` with the button held: the selection
-/// runs from the anchor (where the press happened) to here.
+/// The mouse moved to char `index` during the drag: the selection runs
+/// from the anchor (where the press happened) to here.
 pub fn handle_drag(s: &mut AppState, index: usize) -> Effects {
     s.move_caret(index, true);
     s.goal_x = None;
     Effects::one(Effect::CaretMoved)
+}
+
+/// The drag ended: the button came up (the floor releases the capture
+/// the app asked for) or Windows took it back. The selection stays
+/// where the drag left it.
+pub fn handle_drag_end(s: &mut AppState) -> Effects {
+    s.dragging = false;
+    Effects::none()
+}
+
+/// Windows took the capture away - another window, a menu. The drag
+/// ends silently; the selection stays where the drag left it.
+pub fn handle_capture_lost(s: &mut AppState) -> Effects {
+    handle_drag_end(s)
 }
 
 /// A double-click at char `index`: select the word there.
@@ -335,6 +360,64 @@ mod tests {
     use super::*;
     use crate::app::testing::{doc, state};
 
+    #[test]
+    fn a_plain_press_starts_a_drag_and_asks_for_the_capture() {
+        let mut s = state();
+        let e = handle_click(&mut s, 0, false);
+        assert!(s.dragging, "a plain press must start a drag");
+        assert_eq!(
+            e.as_slice(),
+            [Effect::Capture(true), Effect::CaretMoved],
+            "the press asks for the capture BEFORE the caret moves"
+        );
+    }
+
+    #[test]
+    fn a_shift_press_extends_without_a_drag() {
+        let mut s = doc("alpha bravo", 5);
+        s.anchor = 0;
+        let e = handle_click(&mut s, 8, true);
+        assert!(!s.dragging, "a Shift-press extends; it is not a drag");
+        assert_eq!(e.as_slice(), [Effect::CaretMoved]);
+        assert_eq!(s.selected_text(), "alpha br");
+    }
+
+    #[test]
+    fn drag_end_clears_dragging_and_keeps_the_selection() {
+        let mut s = doc("alpha bravo", 0);
+        handle_click(&mut s, 0, false);
+        handle_drag(&mut s, 5);
+        let e = handle_drag_end(&mut s);
+        assert!(!s.dragging, "the drag must end");
+        assert_eq!(e, Effects::none(), "the selection just stays");
+        assert_eq!(s.selected_text(), "alpha");
+    }
+
+    #[test]
+    fn capture_lost_ends_the_drag_silently() {
+        let mut s = doc("alpha bravo", 0);
+        handle_click(&mut s, 0, false);
+        let e = handle_capture_lost(&mut s);
+        assert!(!s.dragging, "CaptureLost must end the drag");
+        assert_eq!(e, Effects::none());
+        assert_eq!(s.selected_text(), "");
+    }
+
+    #[test]
+    fn pressing_again_during_a_drag_ends_it_and_starts_a_new_one() {
+        let mut s = doc("alpha bravo charlie", 0);
+        handle_click(&mut s, 0, false);
+        handle_drag(&mut s, 5);
+        // A second plain press: the old drag ends (no stuck capture),
+        // a new one starts at the press point.
+        let e = handle_click(&mut s, 13, false);
+        assert!(s.dragging, "the new press starts a new drag");
+        assert_eq!(
+            e.as_slice(),
+            [Effect::Capture(true), Effect::CaretMoved],
+            "the second press re-asks for the capture"
+        );
+    }
     #[test]
     fn typing_dirties_and_changes() {
         let mut s = state();
