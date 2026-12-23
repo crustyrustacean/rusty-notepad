@@ -264,9 +264,8 @@ pub fn button_up(h: HWND, x: i32, y: i32) {
 /// Which window of this thread holds the mouse capture, if any - and
 /// None when none does. GetGUIThreadInfo is the OS's answer, not the
 /// app's: a posted WM_LBUTTONDOWN never sets capture (PostMessage
-/// bypasses the input machinery), so a scenario that must claim
-/// capture says so only through this probe, and a real pointer is a
-/// try-by-hand (the boilerplate's known-gap note).
+/// bypasses the input machinery), so a scenario can assert only that no
+/// capture is held; a capture being taken is a real-pointer try-by-hand.
 pub fn capture_holder(pid: u32) -> Option<HWND> {
     // SAFETY: a plain query; the struct is ours, cbSize first, as the
     // call requires.

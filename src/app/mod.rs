@@ -104,9 +104,7 @@ pub struct AppState {
     /// what the floor probed; a pure function of the settings.
     pub theme: Theme,
     /// A pointer drag is in progress: a press started a selection and
-    /// moves extend it until an Up, an Escape, or CaptureLost ends it.
-    /// App meaning, so it lives HERE - the floor only executes what the
-    /// app asks for and reports what the OS does.
+    /// moves extend it until an Up or a lost capture ends it.
     pub dragging: bool,
     /// A question is being asked: what we were trying to do when the
     /// dirty document stopped us. The app remembers it (not the floor),
@@ -260,21 +258,18 @@ pub enum Effect {
     Paste {
         clean: bool,
     },
-    /// Take (true) or release (false) the mouse capture. The floor's
-    /// call, the app's decision: a drag the app started asks for the
-    /// capture so moves keep arriving outside the client area, and an
-    /// ending asks for the release. Windows may take it back first -
-    /// the floor reports that as `PointerEvent::CaptureLost`.
+    /// Take (true) or release (false) the mouse capture. A drag asks for
+    /// the capture so moves keep arriving outside the client area, and
+    /// its ending asks for the release. Windows may take it back first;
+    /// the floor reports that to [`handle_capture_lost`].
     Capture(bool),
     Quit,
 }
 
 /// A handler's whole answer: zero or more [`Effect`]s, in the order the
-/// floor executes them. Owned data, like a single [`Effect`].
-///
-/// There is no `Nothing` variant - "do nothing" is the empty list - so
-/// the floor has no arm it can forget to handle, and a handler that
-/// wants a repaint AND some work says both.
+/// floor executes them. Owned data. "Do nothing" is the empty list, so
+/// every variant of [`Effect`] is a thing the floor does, and a handler
+/// that wants a repaint and some work says both.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Effects(Vec<Effect>);
 
@@ -317,8 +312,7 @@ impl Effects {
 }
 
 /// By value: `for effect in effects` consumes the list - what `execute`
-/// does. A real trait impl rather than an inherent into_iter, so the
-/// name means what every Rust reader expects (and clippy agrees).
+/// does.
 impl IntoIterator for Effects {
     type Item = Effect;
     type IntoIter = std::vec::IntoIter<Effect>;
@@ -335,16 +329,6 @@ impl<'a> IntoIterator for &'a Effects {
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter()
-    }
-}
-
-/// One [Effect], alone, as its one-item [Effects]: the migration shape.
-/// The handlers move to `Effects::one(..)` / `Effects::none()`; this
-/// impl lets the floor accept either during the move, and goes when the
-/// last single-[Effect] handler does.
-impl From<Effect> for Effects {
-    fn from(effect: Effect) -> Self {
-        Self(vec![effect])
     }
 }
 
@@ -369,10 +353,8 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
                 // Nothing selected: nothing to take, nothing changes.
                 Effects::none()
             } else {
-                // The audit's #6: a Cut used to repaint without retitling
-                // (or the reverse) because one effect could not say both.
-                // The list says both, in order: clipboard first, then the
-                // state change the deleteSelection did.
+                // The clipboard first, then the state change the delete
+                // made: two effects, in order.
                 s.delete_selection();
                 Effects::many([Effect::CopyToClipboard(taken), Effect::Changed])
             }
@@ -440,8 +422,7 @@ mod tests {
     // ---- file filters: the app's, as data --------------------------------
 
     /// Notepad is a text editor: it offers text files, then
-    /// everything, and a bare name on Save gets `.txt`. An app that
-    /// edits something else changes THESE, and the dialog follows.
+    /// everything, and a bare name on Save gets `.txt`.
     #[test]
     fn notepad_filters_text_and_everything() {
         assert_eq!(
@@ -462,8 +443,7 @@ mod tests {
 
     /// The dialog builds its buffer by walking pairs; a filter with an
     /// embedded NUL would end the string early and silently truncate
-    /// every filter after it. Caught here, where it is a unit test,
-    /// not at the dialog, where it is a mystery.
+    /// every filter after it.
     #[test]
     fn no_filter_contains_a_nul() {
         for f in FILE_FILTERS {
@@ -509,14 +489,6 @@ mod tests {
                 Effect::Changed
             ]
         );
-    }
-
-    #[test]
-    fn a_single_effect_is_a_one_item_list() {
-        // The migration shape: a lone `Effect` converts. Deleted with the
-        // migration, when every handler returns `Effects` directly.
-        let e: Effects = Effect::Report(about()).into();
-        assert_eq!(e.as_slice(), [Effect::Report(about())]);
     }
 
     #[test]
@@ -805,11 +777,9 @@ otes	odo.txt"
         assert_eq!(s.pending, None);
     }
 
-    /// reset clears the WHOLE view (fix-list C): scroll, goal column, the
-    /// caret memory. (The parked surrogate half used to be cleared here
-    /// too; it is the floor's state now, and the floor's own test -
-    /// `a_new_document_forgets_a_parked_surrogate_half` - owns that
-    /// claim.)
+    /// reset clears the WHOLE view: scroll, goal column, the caret
+    /// memory. (The parked surrogate half is the floor's state, cleared
+    /// by `WindowBundle::reset_document` alongside this.)
     #[test]
     fn reset_clears_the_view() {
         let mut s = doc("long\nline", 5);

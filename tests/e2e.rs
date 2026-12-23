@@ -651,12 +651,12 @@ fn theme_follows_system() {
 /// The selection drag's lifecycle on the real window: a press starts it,
 /// moves carry it, the release ends it - and after the release, a move
 /// with no button does NOT extend it. That last claim is the one only a
-/// real sequence can make: `selecting` sticky after Up would turn every
+/// real sequence can make: a drag flag stuck after Up would turn every
 /// later mouse move into a selection. Capture itself cannot be proven
 /// here: PostMessage bypasses the input machinery, so the capture the
 /// press takes is never observed by `capture_holder` - the probe is
-/// asserted only for the negative (no capture when idle), and a real
-/// pointer is a try-by-hand, as in the boilerplate.
+/// asserted only for the negative (no capture when idle). A real
+/// pointer drag across the window edge is a try-by-hand.
 #[test]
 #[ignore]
 fn selection_drag_lifecycle() {

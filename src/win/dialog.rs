@@ -178,9 +178,9 @@ mod tests {
         assert_eq!(encode_filters(&[]), vec![0]);
     }
 
-    /// The app's data, through the floor's encoder, is exactly the string
-    /// the dialog was hand-built from before this was data. A change to
-    /// FILE_FILTERS that is not deliberate fails here.
+    /// The app's data, through the floor's encoder, is exactly the buffer
+    /// the dialog is documented to take. A change to FILE_FILTERS that is
+    /// not deliberate fails here.
     #[test]
     fn notepads_filters_encode_to_the_documented_string() {
         let got = encode_filters(FILE_FILTERS);

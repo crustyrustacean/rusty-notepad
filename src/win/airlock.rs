@@ -52,20 +52,16 @@ pub struct WindowBundle {
 }
 
 impl WindowBundle {
-    /// A new, empty document - and a parked surrogate half is stale the
-    /// moment the document it belonged to is gone. `reset()` is the
-    /// app's (it clears the document, the caret, the view); the half is
-    /// the floor's; a new document needs both, and this is the one call
-    /// the floor makes for one. "D83D, New, a" must type "a", not
-    /// U+FFFD.
+    /// A new, empty document: the app's `reset()` (document, caret,
+    /// view) and the floor's parked surrogate half, which belonged to
+    /// the document that is gone. "D83D, New, a" types "a", not U+FFFD.
     pub(super) fn reset_document(&mut self) {
         self.state.reset();
         self.pending_surrogate = None;
     }
 
-    /// The real bundle, built without a window: the renderer's
-    /// factories and formats need no HWND (only a render target does),
-    /// so a unit test can hold a genuine one. Tests only.
+    /// The bundle, built without a window: the renderer's factories and
+    /// formats need no HWND (only a render target does). Tests only.
     #[cfg(test)]
     #[allow(clippy::expect_used)] // a unit test may unwrap: that is its job
     fn for_test() -> Self {
@@ -233,10 +229,9 @@ fn wndproc_inner(
 
         WM_CHAR => {
             let unit = (wparam.0 & 0xFFFF) as u16;
-            // Not `decide`: the pending half of a surrogate pair is the
-            // floor's own state, so this is the one arm that needs the
-            // whole bundle, not just the app's half of it. The floor
-            // decodes the encoding; the app gets a whole character.
+            // with_bundle, not decide: the pending surrogate half is the
+            // floor's state, so the closure needs the whole bundle. The
+            // floor decodes the unit; the app gets a whole character.
             act(
                 hwnd,
                 b.with_bundle(|b| {
@@ -323,8 +318,8 @@ fn wndproc_inner(
                     let effect = if msg == WM_LBUTTONDBLCLK {
                         app::handle_double_click(&mut b.state, index)
                     } else {
-                        // A plain press starts a drag; the effect asks for
-                        // the capture, executed below with the state back.
+                        // A plain press starts a drag; its effect asks
+                        // for the capture.
                         app::handle_click(&mut b.state, index, extend)
                     };
                     finish_caret_move(hwnd, b, effect);
@@ -899,14 +894,13 @@ fn paste_clipboard(hwnd: HWND, clean: bool) {
     act(hwnd, effects);
 }
 
-/// One WM_CHAR unit, decoded. Only the ENCODING is decided here: a
+/// One WM_CHAR unit, decoded. Only the encoding is decided here: a
 /// character outside the BMP arrives as a surrogate pair across two
 /// messages, so the high half is held in `pending` until a low half
 /// completes it, and an orphaned half is dropped rather than passed on
 /// as garbage. Whether a decoded unit is text is the app's question
-/// (`handle_char` keeps `\r` as newline and `\u{8}` as Backspace), so
-/// nothing else is filtered - the boilerplate's version drops control
-/// characters because IT has no text input; notepad does.
+/// (`handle_char` treats `\r` as newline and `\u{8}` as Backspace), so
+/// no control character is filtered here.
 fn decode_char(unit: u16, pending: &mut Option<u16>) -> Option<char> {
     // A held high surrogate, now completed by a low one: the pair.
     if let Some(high) = pending.take()
@@ -930,8 +924,7 @@ fn decode_char(unit: u16, pending: &mut Option<u16>) -> Option<char> {
 
 /// Copies the title out of the state (a pure function of it, `app::title`)
 /// and sets it. Owned data; no borrow survives the call. Called once at
-/// startup, and from `act` after every handler - so the title never goes
-/// stale after a handler, whatever changed it.
+/// startup and from `act` after every handler.
 pub(super) fn refresh_title(hwnd: HWND) {
     let title = bundle(hwnd).read(app::AppState::title);
     if let Some(title) = title {
@@ -942,24 +935,24 @@ pub(super) fn refresh_title(hwnd: HWND) {
 }
 
 /// Acts on a handler's effects, then brings the window's title back in
-/// line with the state. Every dispatch arm goes through here, so the
-/// title (the document, dirty, busy - what the taskbar and Alt+Tab show)
-/// can never go stale after a handler, whatever changed it. The old
-/// (effect, title) tuples threaded a title through eleven call sites;
-/// one forgot - and the title wiped bug (#65aab9b) was a hand-patch of
-/// exactly that. Nothing derived from the bundle is alive across this:
-/// ``execute`` may pump (a MessageBox, the clipboard). [PAIN] #27, #32.
+/// line with the state. Every arm that runs an app handler goes through
+/// here (`decide`, or `with_bundle` + this), so the title (the document,
+/// dirty, busy - what the taskbar and Alt+Tab show) is current after
+/// every handler. The arms that do not - focus, the caret timer, size,
+/// DPI, paint - change nothing the title reads. Nothing derived from the
+/// bundle is alive across this: ``execute`` may pump (a MessageBox, the
+/// clipboard). [PAIN] #27, #32.
 fn act(hwnd: HWND, effects: Effects) {
     execute(hwnd, effects);
     refresh_title(hwnd);
 }
 
-/// Asks the app to decide, then acts: the whole body of the message
-/// arms whose only job is to hand the app something and do what it
-/// says. The state is borrowed for the decision and released before
-/// ``act`` runs (the reentrancy rule). A window with no bundle yet
-/// (between ``CreateWindowExW`` and its first message) is simply not
-/// asked, so it is not acted on either.
+/// Asks the app to decide, then acts: the body of a message arm whose
+/// only job is to hand the app something and do what it says. The state
+/// is borrowed for the decision and released before ``act`` runs (the
+/// reentrancy rule). A window with no bundle yet (between
+/// ``CreateWindowExW`` and its first message) is not asked, so it is
+/// not acted on either.
 fn decide(hwnd: HWND, ask: impl FnOnce(&mut AppState) -> Effects) {
     if let Some(effects) = bundle(hwnd).with(ask) {
         act(hwnd, effects);
@@ -1067,9 +1060,8 @@ mod tests {
     // ---- WM_CHAR: one UTF-16 unit in, at most one char out ----------------
 
     /// A character in the Basic Multilingual Plane is one unit: straight
-    /// through. Surrogates aside, the floor does not judge the unit -
-    /// notepad's `\r` is a newline and `\u{8}` is Backspace, and that is
-    /// the app's call (handle_char), not the encoder's.
+    /// through, control characters included - `\r` and `\u{8}` are the
+    /// app's to interpret (`handle_char`), not the encoder's.
     #[test]
     fn a_bmp_char_decodes_to_itself() {
         let mut pending = None;
@@ -1103,12 +1095,7 @@ mod tests {
 
     /// A low surrogate that arrives alone has nothing to join.
     /// A new document starts with no half of a surrogate pair parked, so
-    /// "D83D, New, a" types "a" - not U+FFFD. The parked half is the
-    /// FLOOR's state now (a fact about encoding), so "a new document
-    /// makes it stale" is the floor's claim to test, made here where
-    /// the state lives. The app's `reset()` clears the document; this
-    /// is the one call that clears both, and the only way the floor
-    /// reaches `reset()` for a new document.
+    /// "D83D, New, a" types "a" - not U+FFFD.
     #[test]
     fn a_new_document_forgets_a_parked_surrogate_half() {
         let mut b = WindowBundle::for_test();

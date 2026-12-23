@@ -252,8 +252,8 @@ impl WordClass {
 }
 
 /// A mouse click at char `index`. With Shift it extends the selection.
-/// A plain press ALSO starts a drag: the capture is taken now (the
-/// selection may continue outside the window), and moves extend the
+/// A plain press also starts a drag: the capture is taken so the
+/// selection may continue outside the window, and moves extend the
 /// selection until the release - or until Windows takes the capture
 /// back, which arrives as [`handle_capture_lost`].
 pub fn handle_click(s: &mut AppState, index: usize, extend: bool) -> Effects {
@@ -277,9 +277,8 @@ pub fn handle_drag(s: &mut AppState, index: usize) -> Effects {
     Effects::one(Effect::CaretMoved)
 }
 
-/// The drag ended: the button came up (the floor releases the capture
-/// the app asked for) or Windows took it back. The selection stays
-/// where the drag left it.
+/// The drag ended: the button came up. The floor releases the capture;
+/// the selection stays where the drag left it.
 pub fn handle_drag_end(s: &mut AppState) -> Effects {
     s.dragging = false;
     Effects::none()
@@ -370,8 +369,7 @@ mod tests {
         let mut s = doc("alpha bravo charlie", 0);
         handle_click(&mut s, 0, false);
         handle_drag(&mut s, 5);
-        // A second plain press: the old drag ends (no stuck capture),
-        // a new one starts at the press point.
+        // A second plain press: a new drag starts at the press point.
         let e = handle_click(&mut s, 13, false);
         assert!(s.dragging, "the new press starts a new drag");
         assert_eq!(
@@ -686,7 +684,6 @@ mod tests {
     fn a_non_bmp_char_replaces_the_selection_like_any_other_char() {
         let mut s = doc("ab", 2);
         s.anchor = 0;
-        // The floor decodes D83D DE00; the app gets the whole character.
         handle_char(&mut s, '\u{1F600}');
         assert_eq!(s.document, "\u{1F600}");
         assert_eq!((s.caret, s.anchor), (1, 1));
