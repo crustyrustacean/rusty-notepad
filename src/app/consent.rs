@@ -110,7 +110,7 @@ pub fn handle_consent(s: &mut AppState, consent: Consent) -> ConsentOutcome {
 mod tests {
     use super::*;
     use crate::app::testing::{dirty_state, doc, state};
-    use crate::app::{Command, Effect, Question, handle_command};
+    use crate::app::{Command, Effect, Effects, Question, handle_command};
 
     // ---- the unsaved-changes triad: Pending / Verdict / Consent ----------
     //
@@ -225,7 +225,7 @@ otes	odo.txt"
         // The app authorises; it does NOT discard - the floor gates.
         assert_eq!(
             handle_command(&mut s, Command::FileNew),
-            Effect::NewDocument
+            Effects::one(Effect::NewDocument)
         );
         assert_eq!(s.document, "keep me", "nothing may be discarded by the app");
         assert_eq!(
@@ -240,7 +240,7 @@ otes	odo.txt"
         let mut s = state();
         assert_eq!(
             handle_command(&mut s, Command::FileNew),
-            Effect::NewDocument
+            Effects::one(Effect::NewDocument)
         );
     }
 
@@ -249,7 +249,10 @@ otes	odo.txt"
     #[test]
     fn exit_dirty_routes_through_the_verdict() {
         let mut s = dirty_state();
-        assert_eq!(handle_command(&mut s, Command::Exit), Effect::Quit);
+        assert_eq!(
+            handle_command(&mut s, Command::Exit),
+            Effects::one(Effect::Quit)
+        );
         assert!(matches!(
             discard_verdict(&mut s, Pending::Close),
             Verdict::Ask(_)

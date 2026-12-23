@@ -10,7 +10,7 @@
 // palettes compare with `==` in tests and convert to floats at the
 // boundary - owned data crossing, as everywhere else in this crate.
 
-use super::{AppState, Effect};
+use super::{AppState, Effect, Effects};
 
 /// A color: red, green, blue, alpha, 0-255 each.
 ///
@@ -148,9 +148,9 @@ pub fn wants_dark_chrome(theme: Theme) -> bool {
 
 /// The user's theme preference changed (WM_SETTINGCHANGE). Re-theme and
 /// repaint; the floor also updates the chrome from `wants_dark_chrome`.
-pub fn handle_settings_changed(s: &mut AppState, choice: ThemeChoice) -> Effect {
+pub fn handle_settings_changed(s: &mut AppState, choice: ThemeChoice) -> Effects {
     s.theme = theme_for(choice);
-    Effect::Changed
+    Effects::one(Effect::Changed)
 }
 
 // Tests unwrap: that is what tests are for.
@@ -226,7 +226,7 @@ mod tests {
         assert_eq!(s.theme, LIGHT);
         assert_eq!(
             handle_settings_changed(&mut s, ThemeChoice::DARK),
-            Effect::Changed
+            Effects::one(Effect::Changed)
         );
         assert_eq!(s.theme, DARK);
     }

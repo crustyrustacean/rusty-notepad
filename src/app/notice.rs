@@ -196,7 +196,7 @@ A Notepad on the win32 floor; Direct2D and DirectWrite for text, a windowless ap
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::app::{AppState, Command, Effect, handle_command};
+    use crate::app::{AppState, Command, Effect, Effects, handle_command};
 
     // ---- typed errors: Incident -> Notice --------------------------------
     //
@@ -346,7 +346,10 @@ mod tests {
         assert_eq!(a.question, None, "information, not a question");
         // And it rides the effects engine like every other message.
         let mut s = AppState::default();
-        assert_eq!(handle_command(&mut s, Command::About), Effect::Report(a));
+        assert_eq!(
+            handle_command(&mut s, Command::About),
+            Effects::one(Effect::Report(a))
+        );
     }
 
     /// A document with no name is "Untitled" in the question.

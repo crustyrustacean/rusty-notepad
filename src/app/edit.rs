@@ -7,7 +7,7 @@
 // key or mouse. Positions are CHAR indexes; UTF-16 and byte offsets are
 // converted here, at the edges.
 
-use super::{AppState, Effect, clean_text};
+use super::{AppState, Effect, Effects, clean_text};
 
 /// Byte offset of the `n`-th char boundary. `n` is clamped to the char count.
 pub fn byte_offset(s: &str, n: usize) -> usize {
@@ -87,27 +87,27 @@ pub enum Move {
     Down,
 }
 
-pub fn handle_char(s: &mut AppState, ch: char) -> Effect {
+pub fn handle_char(s: &mut AppState, ch: char) -> Effects {
     match ch {
         '\u{8}' => return handle_backspace(s),
         '\r' => s.insert('\n'),
         // NUL, bell, ESC: not document text.
-        '\0' | '\u{7}' | '\u{1b}' => return Effect::Nothing,
+        '\0' | '\u{7}' | '\u{1b}' => return Effects::none(),
         _ => s.insert(ch),
     }
-    Effect::Changed
+    Effects::one(Effect::Changed)
 }
 
 /// Pastes `text` at the caret, replacing any selection. Line endings are
 /// always normalized to LF so the in-memory document invariant holds.
-pub fn handle_paste(s: &mut AppState, text: &str, clean: bool) -> Effect {
+pub fn handle_paste(s: &mut AppState, text: &str, clean: bool) -> Effects {
     let text = if clean {
         clean_text(text)
     } else {
         text.replace("\r\n", "\n").replace('\r', "\n")
     };
     if text.is_empty() {
-        return Effect::Nothing;
+        return Effects::none();
     }
     s.delete_selection();
     let at = byte_offset(&s.document, s.caret);
@@ -116,13 +116,13 @@ pub fn handle_paste(s: &mut AppState, text: &str, clean: bool) -> Effect {
     s.caret += moved;
     s.anchor = s.caret;
     s.dirty = true;
-    Effect::Changed
+    Effects::one(Effect::Changed)
 }
 
 /// Feeds one WM_CHAR code unit. Characters outside the BMP (emoji, rare CJK)
 /// arrive as two consecutive units: the first is parked until its partner
 /// arrives, and the pair is inserted as one character.
-pub fn handle_code_unit(s: &mut AppState, unit: u16) -> Effect {
+pub fn handle_code_unit(s: &mut AppState, unit: u16) -> Effects {
     match (s.pending_surrogate, unit) {
         // Second half of a pair.
         (Some(high), low @ 0xDC00..=0xDFFF) => {
@@ -131,15 +131,15 @@ pub fn handle_code_unit(s: &mut AppState, unit: u16) -> Effect {
                 char::from_u32(0x10000 + ((high as u32 - 0xD800) << 10) + (low as u32 - 0xDC00))
                     .unwrap_or(REPLACEMENT);
             s.insert(c);
-            Effect::Changed
+            Effects::one(Effect::Changed)
         }
         // First half of a pair: park it and wait.
         (None, high @ 0xD800..=0xDBFF) => {
             s.pending_surrogate = Some(high);
-            Effect::Nothing
+            Effects::none()
         }
         // A low half with no partner: not a character, dropped.
-        (_, 0xDC00..=0xDFFF) => Effect::Nothing,
+        (_, 0xDC00..=0xDFFF) => Effects::none(),
         // A parked high half interrupted by ordinary text: the half is dropped.
         (Some(_), _) => {
             s.pending_surrogate = None;
@@ -157,27 +157,27 @@ fn unit_to_char(unit: u16) -> char {
 
 const REPLACEMENT: char = '\u{FFFD}';
 
-pub fn handle_delete(s: &mut AppState) -> Effect {
+pub fn handle_delete(s: &mut AppState) -> Effects {
     if s.delete_selection() {
-        return Effect::Changed;
+        return Effects::one(Effect::Changed);
     }
     let at = s.caret_offset();
     match s.document[at..].chars().next() {
         Some(c) => {
             s.document.replace_range(at..at + c.len_utf8(), "");
             s.dirty = true;
-            Effect::Changed
+            Effects::one(Effect::Changed)
         }
-        None => Effect::Nothing, // caret at end of document
+        None => Effects::none(), // caret at end of document
     }
 }
 
-pub fn handle_backspace(s: &mut AppState) -> Effect {
+pub fn handle_backspace(s: &mut AppState) -> Effects {
     if s.delete_selection() {
-        return Effect::Changed;
+        return Effects::one(Effect::Changed);
     }
     if s.caret == 0 {
-        return Effect::Nothing;
+        return Effects::none();
     }
     let end = s.caret_offset();
     let start = s.document[..end]
@@ -188,13 +188,13 @@ pub fn handle_backspace(s: &mut AppState) -> Effect {
     s.caret -= 1;
     s.anchor = s.caret;
     s.dirty = true;
-    Effect::Changed
+    Effects::one(Effect::Changed)
 }
 
 /// Horizontal moves are pure index math; Up/Down return `None` so the floor
 /// can resolve them against the layout. `extend` grows the selection from
 /// the anchor instead of collapsing it.
-pub fn handle_move(s: &mut AppState, move_: Move, extend: bool) -> Option<Effect> {
+pub fn handle_move(s: &mut AppState, move_: Move, extend: bool) -> Option<Effects> {
     let at = s.caret_offset();
     let doc = &s.document;
     // Without Shift, Left/Right first dismiss a selection: the caret goes to
@@ -207,7 +207,7 @@ pub fn handle_move(s: &mut AppState, move_: Move, extend: bool) -> Option<Effect
         };
         s.move_caret(edge, false);
         s.goal_x = None;
-        return Some(Effect::CaretMoved);
+        return Some(Effects::one(Effect::CaretMoved));
     }
     let target = match move_ {
         Move::Left => {
@@ -236,7 +236,7 @@ pub fn handle_move(s: &mut AppState, move_: Move, extend: bool) -> Option<Effect
     };
     s.move_caret(target, extend);
     s.goal_x = None; // a horizontal move re-anchors the goal column
-    Some(Effect::CaretMoved)
+    Some(Effects::one(Effect::CaretMoved))
 }
 
 /// The word containing the char at `index`, as a char range.
@@ -290,27 +290,27 @@ impl WordClass {
 }
 
 /// A mouse click at char `index`. With Shift it extends the selection.
-pub fn handle_click(s: &mut AppState, index: usize, extend: bool) -> Effect {
+pub fn handle_click(s: &mut AppState, index: usize, extend: bool) -> Effects {
     s.move_caret(index, extend);
     s.goal_x = None;
-    Effect::CaretMoved
+    Effects::one(Effect::CaretMoved)
 }
 
 /// The mouse moved to char `index` with the button held: the selection
 /// runs from the anchor (where the press happened) to here.
-pub fn handle_drag(s: &mut AppState, index: usize) -> Effect {
+pub fn handle_drag(s: &mut AppState, index: usize) -> Effects {
     s.move_caret(index, true);
     s.goal_x = None;
-    Effect::CaretMoved
+    Effects::one(Effect::CaretMoved)
 }
 
 /// A double-click at char `index`: select the word there.
-pub fn handle_double_click(s: &mut AppState, index: usize) -> Effect {
+pub fn handle_double_click(s: &mut AppState, index: usize) -> Effects {
     let word = word_bounds(&s.document, index);
     s.caret = word.end;
     s.anchor = word.start;
     s.goal_x = None;
-    Effect::CaretMoved
+    Effects::one(Effect::CaretMoved)
 }
 
 /// The char index for a UTF-16 text position, as DirectWrite reports
@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn typing_dirties_and_changes() {
         let mut s = state();
-        assert_eq!(handle_char(&mut s, 'a'), Effect::Changed);
+        assert_eq!(handle_char(&mut s, 'a'), Effects::one(Effect::Changed));
         assert_eq!(s.document, "a");
         assert!(s.dirty);
         assert_eq!(s.title(), "*Untitled \u{2014} Rusty NotePad");
@@ -362,9 +362,9 @@ mod tests {
     #[test]
     fn ignored_chars_change_nothing() {
         let mut s = state();
-        assert_eq!(handle_char(&mut s, '\0'), Effect::Nothing);
-        assert_eq!(handle_char(&mut s, '\u{7}'), Effect::Nothing);
-        assert_eq!(handle_char(&mut s, '\u{1b}'), Effect::Nothing);
+        assert_eq!(handle_char(&mut s, '\0'), Effects::none());
+        assert_eq!(handle_char(&mut s, '\u{7}'), Effects::none());
+        assert_eq!(handle_char(&mut s, '\u{1b}'), Effects::none());
         assert_eq!(s.document, "");
         assert!(!s.dirty);
     }
@@ -373,9 +373,12 @@ mod tests {
     fn surrogate_pairs_become_one_char() {
         let mut s = state();
         // U+1F600 (grinning face) arrives as D83D DE00.
-        assert_eq!(handle_code_unit(&mut s, 0xD83D), Effect::Nothing);
+        assert_eq!(handle_code_unit(&mut s, 0xD83D), Effects::none());
         assert_eq!(s.document, ""); // parked, nothing inserted yet
-        assert_eq!(handle_code_unit(&mut s, 0xDE00), Effect::Changed);
+        assert_eq!(
+            handle_code_unit(&mut s, 0xDE00),
+            Effects::one(Effect::Changed)
+        );
         assert_eq!(s.document, "\u{1F600}");
         assert_eq!(s.caret, 1);
         assert_eq!(s.pending_surrogate, None);
@@ -424,7 +427,7 @@ mod tests {
     #[test]
     fn typing_inserts_at_caret_and_advances() {
         let mut s = doc("ac", 1);
-        assert_eq!(handle_char(&mut s, 'b'), Effect::Changed);
+        assert_eq!(handle_char(&mut s, 'b'), Effects::one(Effect::Changed));
         assert_eq!(s.document, "abc");
         assert_eq!(s.caret, 2);
     }
@@ -449,7 +452,7 @@ mod tests {
     #[test]
     fn backspace_removes_char_before_caret() {
         let mut s = doc("abc", 2);
-        assert_eq!(handle_backspace(&mut s), Effect::Changed);
+        assert_eq!(handle_backspace(&mut s), Effects::one(Effect::Changed));
         assert_eq!(s.document, "ac");
         assert_eq!(s.caret, 1);
     }
@@ -457,7 +460,7 @@ mod tests {
     #[test]
     fn backspace_at_start_is_noop() {
         let mut s = doc("abc", 0);
-        assert_eq!(handle_backspace(&mut s), Effect::Nothing);
+        assert_eq!(handle_backspace(&mut s), Effects::none());
         assert_eq!(s.document, "abc");
         assert_eq!(s.caret, 0);
     }
@@ -465,7 +468,7 @@ mod tests {
     #[test]
     fn delete_removes_char_after_caret() {
         let mut s = doc("abc", 1);
-        assert_eq!(handle_delete(&mut s), Effect::Changed);
+        assert_eq!(handle_delete(&mut s), Effects::one(Effect::Changed));
         assert_eq!(s.document, "ac");
         assert_eq!(s.caret, 1);
     }
@@ -473,7 +476,7 @@ mod tests {
     #[test]
     fn delete_at_end_is_noop() {
         let mut s = doc("abc", 3);
-        assert_eq!(handle_delete(&mut s), Effect::Nothing);
+        assert_eq!(handle_delete(&mut s), Effects::none());
         assert_eq!(s.document, "abc");
     }
 
@@ -505,7 +508,7 @@ mod tests {
         let mut s = doc("a\u{1F600}c", 0);
         assert_eq!(
             handle_move(&mut s, Move::Right, false),
-            Some(Effect::CaretMoved)
+            Some(Effects::one(Effect::CaretMoved))
         );
         assert_eq!(s.caret, 1);
         handle_move(&mut s, Move::Right, false);
@@ -530,7 +533,7 @@ mod tests {
         assert_eq!(s.caret, 0);
         assert_eq!(
             handle_move(&mut s, Move::Left, false),
-            Some(Effect::CaretMoved)
+            Some(Effects::one(Effect::CaretMoved))
         );
         assert_eq!(s.caret, 0);
     }
@@ -672,7 +675,7 @@ mod tests {
     fn typing_replaces_the_selection() {
         let mut s = doc("hello world", 5);
         s.anchor = 0; // "hello" selected
-        assert_eq!(handle_char(&mut s, 'X'), Effect::Changed);
+        assert_eq!(handle_char(&mut s, 'X'), Effects::one(Effect::Changed));
         assert_eq!(s.document, "X world");
         assert_eq!((s.caret, s.anchor), (1, 1));
         assert_eq!(s.selection(), None);
@@ -701,7 +704,7 @@ mod tests {
     fn backspace_deletes_the_selection_whole() {
         let mut s = doc("hello world", 5);
         s.anchor = 0;
-        assert_eq!(handle_backspace(&mut s), Effect::Changed);
+        assert_eq!(handle_backspace(&mut s), Effects::one(Effect::Changed));
         assert_eq!(s.document, " world");
         assert_eq!((s.caret, s.anchor), (0, 0));
     }
@@ -721,7 +724,7 @@ mod tests {
     fn delete_deletes_the_selection_whole() {
         let mut s = doc("hello world", 0);
         s.anchor = 5;
-        assert_eq!(handle_delete(&mut s), Effect::Changed);
+        assert_eq!(handle_delete(&mut s), Effects::one(Effect::Changed));
         assert_eq!(s.document, " world");
         assert_eq!((s.caret, s.anchor), (0, 0));
     }
@@ -772,7 +775,10 @@ mod tests {
     #[test]
     fn paste_inserts_at_the_caret_and_leaves_the_caret_after_it() {
         let mut s = doc("ab", 1);
-        assert_eq!(handle_paste(&mut s, "XY", false), Effect::Changed);
+        assert_eq!(
+            handle_paste(&mut s, "XY", false),
+            Effects::one(Effect::Changed)
+        );
         assert_eq!(s.document, "aXYb");
         assert_eq!((s.caret, s.anchor), (3, 3));
         assert!(s.dirty);
@@ -790,7 +796,7 @@ mod tests {
     #[test]
     fn pasting_nothing_is_a_noop() {
         let mut s = doc("abc", 1);
-        assert_eq!(handle_paste(&mut s, "", false), Effect::Nothing);
+        assert_eq!(handle_paste(&mut s, "", false), Effects::none());
         assert_eq!(s.document, "abc");
         assert!(!s.dirty);
     }
@@ -828,7 +834,10 @@ mod tests {
     #[test]
     fn paste_normalises_crlf_and_lone_cr_to_lf() {
         let mut s = state();
-        assert_eq!(handle_paste(&mut s, "a\r\nb\rc\nd", false), Effect::Changed);
+        assert_eq!(
+            handle_paste(&mut s, "a\r\nb\rc\nd", false),
+            Effects::one(Effect::Changed)
+        );
         assert_eq!(s.document, "a\nb\nc\nd");
         assert_eq!((s.caret, s.anchor), (7, 7));
         assert!(s.dirty);
@@ -836,7 +845,7 @@ mod tests {
         // One Left steps across `d`, the next across `\n` (not an orphan `\r`).
         handle_move(&mut s, Move::Left, false);
         assert_eq!(s.caret, 6);
-        assert_eq!(handle_backspace(&mut s), Effect::Changed);
+        assert_eq!(handle_backspace(&mut s), Effects::one(Effect::Changed));
         assert_eq!(s.document, "a\nb\ncd");
         assert_eq!(s.caret, 5);
     }

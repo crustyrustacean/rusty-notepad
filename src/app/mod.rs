@@ -150,35 +150,35 @@ impl AppState {
 // document is still not replaced with nothing.)
 
 /// The write succeeded: the document is clean under `path`.
-pub fn handle_save_done(s: &mut AppState, path: String) -> Effect {
+pub fn handle_save_done(s: &mut AppState, path: String) -> Effects {
     s.file_name = Some(path);
     s.dirty = false;
-    Effect::Changed
+    Effects::one(Effect::Changed)
 }
 
 /// The write failed. The document stays dirty; the user is told.
-pub fn handle_save_failed(_s: &mut AppState, incident: &Incident) -> Effect {
-    Effect::Report(describe(incident))
+pub fn handle_save_failed(_s: &mut AppState, incident: &Incident) -> Effects {
+    Effects::one(Effect::Report(describe(incident)))
 }
 
 /// Save As succeeded: the document is clean under its NEW path. From
 /// here on, a plain Save writes there - which is the point of the
 /// feature, and the only difference from `handle_save_done`.
-pub fn handle_save_as_done(s: &mut AppState, path: String) -> Effect {
+pub fn handle_save_as_done(s: &mut AppState, path: String) -> Effects {
     s.file_name = Some(path);
     s.dirty = false;
-    Effect::Changed
+    Effects::one(Effect::Changed)
 }
 
 /// Save As failed. The document keeps its OLD name and its dirty flag:
 /// it did not move, and must not look like it did.
-pub fn handle_save_as_failed(_s: &mut AppState, incident: &Incident) -> Effect {
-    Effect::Report(describe(incident))
+pub fn handle_save_as_failed(_s: &mut AppState, incident: &Incident) -> Effects {
+    Effects::one(Effect::Report(describe(incident)))
 }
 
 /// A file was read: it becomes the document, named and clean, caret at
 /// the start.
-pub fn handle_open_done(s: &mut AppState, text: String, path: String) -> Effect {
+pub fn handle_open_done(s: &mut AppState, text: String, path: String) -> Effects {
     s.document = text;
     s.file_name = Some(path);
     s.dirty = false;
@@ -186,20 +186,20 @@ pub fn handle_open_done(s: &mut AppState, text: String, path: String) -> Effect 
     s.anchor = 0;
     s.goal_x = None;
     s.scroll_y = 0.0;
-    Effect::Changed
+    Effects::one(Effect::Changed)
 }
 
 /// A file could not be read. The document is untouched; the user is told.
-pub fn handle_open_failed(_s: &mut AppState, incident: &Incident) -> Effect {
-    Effect::Report(describe(incident))
+pub fn handle_open_failed(_s: &mut AppState, incident: &Incident) -> Effects {
+    Effects::one(Effect::Report(describe(incident)))
 }
 
 // Intentions for the floor to execute.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    /// State changed: retitle and repaint.
+    /// State changed: retitle and repaint. The title follows the state
+    /// via `act` - this effect itself asks only for the repaint.
     Changed,
-    Nothing,
     /// Caret moved; text unchanged.
     CaretMoved,
     /// Show the user a notice - a failure, a question, the About box;
@@ -229,46 +229,130 @@ pub enum Effect {
     Quit,
 }
 
-pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
+/// A handler's whole answer: zero or more [`Effect`]s, in the order the
+/// floor executes them. Owned data, like a single [`Effect`].
+///
+/// There is no `Nothing` variant - "do nothing" is the empty list - so
+/// the floor has no arm it can forget to handle, and a handler that
+/// wants a repaint AND some work says both.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Effects(Vec<Effect>);
+
+impl Effects {
+    /// Do nothing.
+    pub fn none() -> Self {
+        Self(Vec::new())
+    }
+
+    /// Exactly one effect.
+    pub fn one(effect: Effect) -> Self {
+        Self(vec![effect])
+    }
+
+    /// Several, in order.
+    pub fn many(effects: impl IntoIterator<Item = Effect>) -> Self {
+        Self(effects.into_iter().collect())
+    }
+
+    /// Append one more; the builder shape for a handler with branches.
+    pub fn push(&mut self, effect: Effect) {
+        self.0.push(effect);
+    }
+
+    /// Appends another handler's effects in order: the composition a
+    /// wrapper needs.
+    pub fn extend(&mut self, effects: impl IntoIterator<Item = Effect>) {
+        self.0.extend(effects);
+    }
+
+    /// The list, to execute in order.
+    pub fn as_slice(&self) -> &[Effect] {
+        &self.0
+    }
+
+    /// Whether there is nothing to execute.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// By value: `for effect in effects` consumes the list - what `execute`
+/// does. A real trait impl rather than an inherent into_iter, so the
+/// name means what every Rust reader expects (and clippy agrees).
+impl IntoIterator for Effects {
+    type Item = Effect;
+    type IntoIter = std::vec::IntoIter<Effect>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+/// By reference: iterate without consuming, for a test or a reader.
+impl<'a> IntoIterator for &'a Effects {
+    type Item = &'a Effect;
+    type IntoIter = std::slice::Iter<'a, Effect>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+/// One [Effect], alone, as its one-item [Effects]: the migration shape.
+/// The handlers move to `Effects::one(..)` / `Effects::none()`; this
+/// impl lets the floor accept either during the move, and goes when the
+/// last single-[Effect] handler does.
+impl From<Effect> for Effects {
+    fn from(effect: Effect) -> Self {
+        Self(vec![effect])
+    }
+}
+
+pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
     match command {
         // The app authorises; the floor gates each of these with
         // `may_discard(hwnd, intent)` BEFORE acting - the app never
         // discards a document on its own.
-        Command::FileNew => Effect::NewDocument,
+        Command::FileNew => Effects::one(Effect::NewDocument),
         // The floor shows the dialog, reads the file, calls handle_open_done.
-        Command::FileOpen => Effect::OpenDocument,
+        Command::FileOpen => Effects::one(Effect::OpenDocument),
         // Save is platform work: the floor writes and comes back through
         // handle_save_done / handle_save_failed.
-        Command::FileSave => Effect::SaveDocument,
+        Command::FileSave => Effects::one(Effect::SaveDocument),
         // Save As is the same platform work with one difference the app
         // states here: the floor must ask for the name, every time.
-        Command::FileSaveAs => Effect::SaveDocumentAs,
-        Command::Exit => Effect::Quit,
+        Command::FileSaveAs => Effects::one(Effect::SaveDocumentAs),
+        Command::Exit => Effects::one(Effect::Quit),
         Command::Cut => {
             let taken = s.selected_text().to_string();
-            s.delete_selection();
             if taken.is_empty() {
-                Effect::Nothing
+                // Nothing selected: nothing to take, nothing changes.
+                Effects::none()
             } else {
-                Effect::CopyToClipboard(taken)
+                // The audit's #6: a Cut used to repaint without retitling
+                // (or the reverse) because one effect could not say both.
+                // The list says both, in order: clipboard first, then the
+                // state change the deleteSelection did.
+                s.delete_selection();
+                Effects::many([Effect::CopyToClipboard(taken), Effect::Changed])
             }
         }
         Command::Copy => match s.selection() {
-            None => Effect::Nothing,
-            Some(_) => Effect::CopyToClipboard(s.selected_text().to_string()),
+            None => Effects::none(),
+            Some(_) => Effects::one(Effect::CopyToClipboard(s.selected_text().to_string())),
         },
         // The floor reads the clipboard borrow-free in `execute` and calls
         // `handle_paste` with the result.
-        Command::Paste => Effect::Paste { clean: false },
-        Command::PasteClean => Effect::Paste { clean: true },
+        Command::Paste => Effects::one(Effect::Paste { clean: false }),
+        Command::PasteClean => Effects::one(Effect::Paste { clean: true }),
         // The box is platform work; the WORDS are the app's, as an owned
         // Notice ([PAIN] #21, handled by construction, as ever).
-        Command::About => Effect::Report(about()),
+        Command::About => Effects::one(Effect::Report(about())),
         Command::SelectAll => {
             s.anchor = 0;
             s.move_caret(char_count(&s.document), true);
             s.goal_x = None;
-            Effect::CaretMoved
+            Effects::one(Effect::CaretMoved)
         }
     }
 }
@@ -314,6 +398,73 @@ mod tests {
     use super::testing::{doc, state};
     use super::*;
 
+    // --- Effects: the handler answer is a LIST ----------------------------
+
+    #[test]
+    fn empty_effects_execute_nothing() {
+        let e = Effects::none();
+        assert!(e.is_empty());
+        assert!(e.as_slice().is_empty());
+        assert_eq!(e, Effects::default());
+    }
+
+    #[test]
+    fn one_effect_is_a_list_of_one() {
+        let e = Effects::one(Effect::CaretMoved);
+        assert!(!e.is_empty());
+        assert_eq!(e.as_slice(), [Effect::CaretMoved]);
+    }
+
+    #[test]
+    fn effects_keep_their_order() {
+        let e = Effects::many([Effect::Report(about()), Effect::CaretMoved]);
+        assert_eq!(e.as_slice(), [Effect::Report(about()), Effect::CaretMoved]);
+    }
+
+    #[test]
+    fn push_and_extend_build_a_handler_answer() {
+        let mut e = Effects::one(Effect::CopyToClipboard("x".into()));
+        e.push(Effect::CaretMoved);
+        e.extend(Effects::one(Effect::Changed));
+        assert_eq!(
+            e.as_slice(),
+            [
+                Effect::CopyToClipboard("x".into()),
+                Effect::CaretMoved,
+                Effect::Changed
+            ]
+        );
+    }
+
+    #[test]
+    fn a_single_effect_is_a_one_item_list() {
+        // The migration shape: a lone `Effect` converts. Deleted with the
+        // migration, when every handler returns `Effects` directly.
+        let e: Effects = Effect::Report(about()).into();
+        assert_eq!(e.as_slice(), [Effect::Report(about())]);
+    }
+
+    #[test]
+    fn effects_iterate_by_value_and_by_reference() {
+        let e = Effects::many([Effect::CaretMoved, Effect::Changed]);
+        let by_value: Vec<Effect> = e.into_iter().collect();
+        assert_eq!(by_value, vec![Effect::CaretMoved, Effect::Changed]);
+        let e = Effects::many([Effect::CaretMoved, Effect::Changed]);
+        let by_ref: Vec<&Effect> = (&e).into_iter().collect();
+        assert_eq!(by_ref, vec![&Effect::CaretMoved, &Effect::Changed]);
+    }
+
+    #[test]
+    fn nothing_to_do_is_the_empty_list_not_a_variant() {
+        // The smell this removes: an arm the floor could forget. "Nothing"
+        // is expressed as no effects at all - and a handler that DID
+        // something does not read back as empty.
+        let e: Effects = Effects::none();
+        assert_eq!((&e).into_iter().next(), None);
+        let e = Effects::one(Effect::CaretMoved);
+        assert_eq!((&e).into_iter().next(), Some(&Effect::CaretMoved));
+    }
+
     #[test]
     fn save_clears_dirty_and_names_file() {
         // The app only expresses the intention; it never touches the disk,
@@ -323,12 +474,12 @@ mod tests {
         s.dirty = true;
         assert_eq!(
             handle_command(&mut s, Command::FileSave),
-            Effect::SaveDocument
+            Effects::one(Effect::SaveDocument)
         );
         assert!(s.dirty, "clean before the write happened");
         assert_eq!(
             handle_save_done(&mut s, r"C:\notes\hello.txt".into()),
-            Effect::Changed
+            Effects::one(Effect::Changed)
         );
         assert!(!s.dirty);
         assert_eq!(s.file_name.as_deref(), Some(r"C:\notes\hello.txt"));
@@ -337,11 +488,17 @@ mod tests {
     #[test]
     fn exit_clean_quits_dirty_asks() {
         let mut s = state();
-        assert_eq!(handle_command(&mut s, Command::Exit), Effect::Quit);
+        assert_eq!(
+            handle_command(&mut s, Command::Exit),
+            Effects::one(Effect::Quit)
+        );
         s.dirty = true;
         // Exit on a dirty document is still just "quit" from the app's
         // side; the gate is discard_verdict, tested below.
-        assert_eq!(handle_command(&mut s, Command::Exit), Effect::Quit);
+        assert_eq!(
+            handle_command(&mut s, Command::Exit),
+            Effects::one(Effect::Quit)
+        );
     }
 
     /// A named document is asked about by its file name, not its path.
@@ -366,7 +523,7 @@ mod tests {
         // calls reset() once may_discard says go.
         assert_eq!(
             handle_command(&mut s, Command::FileNew),
-            Effect::NewDocument
+            Effects::one(Effect::NewDocument)
         );
         assert_eq!(s.document, "stuff", "the app must not discard on its own");
         s.reset();
@@ -468,7 +625,7 @@ mod tests {
         s.anchor = 0;
         assert_eq!(
             handle_command(&mut s, Command::Copy),
-            Effect::CopyToClipboard("hello".into())
+            Effects::one(Effect::CopyToClipboard("hello".into()))
         );
         assert_eq!(s.document, "hello world");
         assert_eq!((s.caret, s.anchor), (5, 0)); // selection intact
@@ -478,7 +635,7 @@ mod tests {
     #[test]
     fn copy_with_no_selection_is_a_noop() {
         let mut s = doc("hello", 2);
-        assert_eq!(handle_command(&mut s, Command::Copy), Effect::Nothing);
+        assert_eq!(handle_command(&mut s, Command::Copy), Effects::none());
     }
 
     #[test]
@@ -487,7 +644,7 @@ mod tests {
         s.anchor = 0;
         assert_eq!(
             handle_command(&mut s, Command::Cut),
-            Effect::CopyToClipboard("hello".into())
+            Effects::many([Effect::CopyToClipboard("hello".into()), Effect::Changed,])
         );
         assert_eq!(s.document, " world");
         assert_eq!((s.caret, s.anchor), (0, 0));
@@ -500,7 +657,7 @@ mod tests {
         s.anchor = 5;
         assert_eq!(
             handle_command(&mut s, Command::Cut),
-            Effect::CopyToClipboard("hello".into())
+            Effects::many([Effect::CopyToClipboard("hello".into()), Effect::Changed,])
         );
         assert_eq!(s.document, " world");
         assert_eq!((s.caret, s.anchor), (0, 0));
@@ -509,7 +666,7 @@ mod tests {
     #[test]
     fn cut_with_no_selection_is_a_noop() {
         let mut s = doc("hello", 2);
-        assert_eq!(handle_command(&mut s, Command::Cut), Effect::Nothing);
+        assert_eq!(handle_command(&mut s, Command::Cut), Effects::none());
         assert_eq!(s.document, "hello");
     }
 
@@ -521,11 +678,11 @@ mod tests {
         let mut s = doc("hello", 5);
         assert_eq!(
             handle_command(&mut s, Command::Paste),
-            Effect::Paste { clean: false }
+            Effects::one(Effect::Paste { clean: false })
         );
         assert_eq!(
             handle_command(&mut s, Command::PasteClean),
-            Effect::Paste { clean: true }
+            Effects::one(Effect::Paste { clean: true })
         );
         assert_eq!(s.document, "hello");
         assert!(!s.dirty);
@@ -536,7 +693,7 @@ mod tests {
         let mut s = doc("abc\ndef", 5);
         assert_eq!(
             handle_command(&mut s, Command::SelectAll),
-            Effect::CaretMoved
+            Effects::one(Effect::CaretMoved)
         );
         assert_eq!(s.selection(), Some(0..7));
         assert_eq!((s.anchor, s.caret), (0, 7));
@@ -547,7 +704,7 @@ mod tests {
         let mut s = state();
         assert_eq!(
             handle_command(&mut s, Command::SelectAll),
-            Effect::CaretMoved
+            Effects::one(Effect::CaretMoved)
         );
         assert_eq!(s.selection(), None);
     }
@@ -621,8 +778,8 @@ otes	odo.txt"
         s.dirty = true;
         s.anchor = 0;
         s.goal_x = Some(40.0);
-        let effect = handle_open_done(&mut s, "new text".into(), r"C:\notes\a.txt".into());
-        assert_eq!(effect, Effect::Changed);
+        let effects = handle_open_done(&mut s, "new text".into(), r"C:\notes\a.txt".into());
+        assert_eq!(effects, Effects::one(Effect::Changed));
         assert_eq!(s.document, "new text");
         assert_eq!(s.file_name.as_deref(), Some(r"C:\notes\a.txt"));
         assert!(!s.dirty);
@@ -636,7 +793,7 @@ otes	odo.txt"
     fn open_failed_keeps_the_document() {
         let mut s = doc("keep me", 3);
         s.dirty = true;
-        let effect = handle_open_failed(
+        let effects = handle_open_failed(
             &mut s,
             &Incident::OpenFailed {
                 path: r"C:\notes\missing.txt".into(),
@@ -645,7 +802,10 @@ otes	odo.txt"
         );
         assert_eq!(s.document, "keep me");
         assert!(s.dirty);
-        assert!(matches!(effect, Effect::Report(_)), "got {effect:?}");
+        assert!(
+            matches!(effects.as_slice(), [Effect::Report(_)]),
+            "got {effects:?}"
+        );
     }
 
     /// A save succeeded: the document is clean under that name.
@@ -655,7 +815,7 @@ otes	odo.txt"
         s.dirty = true;
         assert_eq!(
             handle_save_done(&mut s, r"C:\notes\b.txt".into()),
-            Effect::Changed
+            Effects::one(Effect::Changed)
         );
         assert!(!s.dirty);
         assert_eq!(s.file_name.as_deref(), Some(r"C:\notes\b.txt"));
@@ -667,7 +827,7 @@ otes	odo.txt"
     fn save_failed_keeps_the_document_dirty() {
         let mut s = doc("typed", 5);
         s.dirty = true;
-        let effect = handle_save_failed(
+        let effects = handle_save_failed(
             &mut s,
             &Incident::SaveFailed {
                 path: r"C:\notes\ro.txt".into(),
@@ -675,8 +835,8 @@ otes	odo.txt"
             },
         );
         assert!(s.dirty, "a failed save must not look like it worked");
-        let Effect::Report(e) = effect else {
-            panic!("not a report")
+        let [Effect::Report(e)] = effects.as_slice() else {
+            panic!("not a report: {effects:?}")
         };
         assert_eq!(e.title, "Save");
         assert!(matches!(
@@ -710,11 +870,11 @@ otes	odo.txt"
         s.file_name = Some(r"C:\notes\old.txt".into());
         assert_eq!(
             handle_command(&mut s, Command::FileSave),
-            Effect::SaveDocument
+            Effects::one(Effect::SaveDocument)
         );
         assert_eq!(
             handle_command(&mut s, Command::FileSaveAs),
-            Effect::SaveDocumentAs
+            Effects::one(Effect::SaveDocumentAs)
         );
         // Authorising is not saving: nothing has changed yet.
         assert_eq!(s.file_name.as_deref(), Some(r"C:\notes\old.txt"));
@@ -728,7 +888,7 @@ otes	odo.txt"
         let mut s = state();
         assert_eq!(
             handle_command(&mut s, Command::FileSaveAs),
-            Effect::SaveDocumentAs
+            Effects::one(Effect::SaveDocumentAs)
         );
         assert_eq!(s.file_name, None);
     }
@@ -742,7 +902,7 @@ otes	odo.txt"
         assert!(!s.dirty);
         assert_eq!(
             handle_save_as_done(&mut s, r"C:\notes\new.txt".into()),
-            Effect::Changed
+            Effects::one(Effect::Changed)
         );
         assert_eq!(s.file_name.as_deref(), Some(r"C:\notes\new.txt"));
         assert!(!s.dirty);
@@ -756,7 +916,7 @@ otes	odo.txt"
         let mut s = doc("typed", 5);
         s.dirty = true;
         s.file_name = Some(r"C:\notes\old.txt".into());
-        let effect = handle_save_as_failed(
+        let effects = handle_save_as_failed(
             &mut s,
             &Incident::SaveFailed {
                 path: r"C:\notes\new.txt".into(),
@@ -765,8 +925,8 @@ otes	odo.txt"
         );
         assert_eq!(s.file_name.as_deref(), Some(r"C:\notes\old.txt"));
         assert!(s.dirty);
-        let Effect::Report(e) = effect else {
-            panic!("not a report")
+        let [Effect::Report(e)] = effects.as_slice() else {
+            panic!("not a report: {effects:?}")
         };
         assert_eq!(e.title, "Save");
     }

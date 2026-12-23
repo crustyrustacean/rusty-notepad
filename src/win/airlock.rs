@@ -32,7 +32,7 @@ use windows::core::{HSTRING, Result};
 
 use super::d2d::{self, D2dRenderer};
 use super::message::Answer;
-use crate::app::{self, AppState, Command, Effect, Move, byte_offset};
+use crate::app::{self, AppState, Command, Effect, Effects, Move, byte_offset};
 
 pub struct WindowBundle {
     pub state: AppState,
@@ -182,28 +182,33 @@ fn wndproc_inner(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as u32;
             if let Some(command) = Command::from_id(id) {
-                // The borrow is the closure; execute() runs after it, borrow-
-                // free, because it may pump (the clipboard, a MessageBox).
-                let (effect, title) = b
-                    .with_bundle(|b| {
+                // The borrow is the closure; act() runs after it, borrow-
+                // free, because execute may pump (the clipboard, a
+                // MessageBox). The title follows the state (act), so the
+                // arm contributes only the effects. caret_visible is floor
+                // state, so this is with_bundle, not decide's with.
+                act(
+                    hwnd,
+                    b.with_bundle(|b| {
                         b.caret_visible = true;
-                        (app::handle_command(&mut b.state, command), b.state.title())
+                        app::handle_command(&mut b.state, command)
                     })
-                    .unwrap_or((Effect::Nothing, String::new()));
-                execute(hwnd, effect, &title);
+                    .unwrap_or_else(Effects::none),
+                );
             }
             Ok(LRESULT(0))
         }
 
         WM_CHAR => {
             let unit = (wparam.0 & 0xFFFF) as u16;
-            let (effect, title) = b
-                .with_bundle(|b| {
+            act(
+                hwnd,
+                b.with_bundle(|b| {
                     b.caret_visible = true;
-                    (app::handle_code_unit(&mut b.state, unit), b.state.title())
+                    app::handle_code_unit(&mut b.state, unit)
                 })
-                .unwrap_or((Effect::Nothing, String::new()));
-            execute(hwnd, effect, &title);
+                .unwrap_or_else(Effects::none),
+            );
             Ok(LRESULT(0))
         }
 
@@ -212,10 +217,11 @@ fn wndproc_inner(
             // Shift at the moment the key was pressed: selects instead of moves.
             // SAFETY: plain Win32 query with a documented virtual-key code.
             let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-            let (effect, title) = b
-                .with_bundle(|b| {
+            act(
+                hwnd,
+                b.with_bundle(|b| {
                     b.caret_visible = true;
-                    let effect = match key {
+                    match key {
                         k if k == VK_DELETE.0 => Some(app::handle_delete(&mut b.state)),
                         k if k == VK_LEFT.0 => app::handle_move(&mut b.state, Move::Left, extend),
                         k if k == VK_RIGHT.0 => app::handle_move(&mut b.state, Move::Right, extend),
@@ -226,18 +232,11 @@ fn wndproc_inner(
                         k if k == VK_UP.0 => Some(move_vertical(b, true, extend)),
                         k if k == VK_DOWN.0 => Some(move_vertical(b, false, extend)),
                         _ => None,
-                    };
-                    let effect = effect.unwrap_or(Effect::Nothing);
-                    // Moving the caret never changes the title.
-                    let title = if effect == Effect::Changed {
-                        b.state.title()
-                    } else {
-                        String::new()
-                    };
-                    (effect, title)
+                    }
+                    .unwrap_or_else(Effects::none)
                 })
-                .unwrap_or((Effect::Nothing, String::new()));
-            execute(hwnd, effect, &title);
+                .unwrap_or_else(Effects::none),
+            );
             Ok(LRESULT(0))
         }
 
@@ -332,14 +331,15 @@ fn wndproc_inner(
             let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16; // 120 per notch
             // The effect is computed inside the borrow and executed after:
             // execute() is the one thing here that could pump.
-            let effect = b
-                .with_bundle(|b| {
+            act(
+                hwnd,
+                b.with_bundle(|b| {
                     // Three lines per notch at the current line height.
                     let step = -(delta as f32) / 120.0 * 3.0 * b.renderer.line_height();
                     app::scroll_by(&mut b.state, step)
                 })
-                .unwrap_or(Effect::Nothing);
-            execute(hwnd, effect, "");
+                .unwrap_or_else(Effects::none),
+            );
             Ok(LRESULT(0))
         }
 
@@ -428,11 +428,11 @@ fn wndproc_inner(
             ) {
                 let choice = super::theme::read();
                 let result = b.with_bundle(|b| {
-                    let effect = app::handle_settings_changed(&mut b.state, choice);
+                    let effects = app::handle_settings_changed(&mut b.state, choice);
                     let dark = app::wants_dark_chrome(b.state.theme);
-                    (effect, dark, b.state.title())
+                    (effects, dark)
                 });
-                if let Some((effect, dark, title)) = result {
+                if let Some((effects, dark)) = result {
                     // The chrome follows the PALETTE, and the palette is
                     // the app's: the policy is app::wants_dark_chrome, the
                     // mechanism is here. Read the resolved palette back
@@ -440,7 +440,9 @@ fn wndproc_inner(
                     // send BOTH values - once only `true` was sent, so a
                     // dark -> light flip left the title bar dark.
                     super::theme::set_dark_mode(hwnd, dark);
-                    execute(hwnd, effect, &title);
+                    // act, not execute: the title follows the palette too
+                    // ([PAIN] #38's second half), and act owns that now.
+                    act(hwnd, effects);
                 }
             }
             // SAFETY: the default action for any message is always sound.
@@ -494,15 +496,7 @@ fn wndproc_inner(
 
         // The X button, Alt+F4: same question as File > Exit.
         WM_CLOSE => {
-            let (effect, title) = b
-                .with_bundle(|b| {
-                    (
-                        app::handle_command(&mut b.state, Command::Exit),
-                        b.state.title(),
-                    )
-                })
-                .unwrap_or((Effect::Nothing, String::new()));
-            execute(hwnd, effect, &title);
+            decide(hwnd, |s| app::handle_command(s, Command::Exit));
             Ok(LRESULT(0))
         }
 
@@ -527,13 +521,15 @@ fn wndproc_inner(
 /// never discards a document on its own.
 fn new_file(hwnd: HWND) {
     if may_discard(hwnd, app::Pending::New) {
-        let (effect, title) = bundle(hwnd)
-            .with_bundle(|b| {
-                b.state.reset();
-                (Effect::Changed, b.state.title())
-            })
-            .unwrap_or((Effect::Nothing, String::new()));
-        execute(hwnd, effect, &title);
+        act(
+            hwnd,
+            bundle(hwnd)
+                .with_bundle(|b| {
+                    b.state.reset();
+                    Effects::one(Effect::Changed)
+                })
+                .unwrap_or_else(Effects::none),
+        );
     }
 }
 
@@ -562,29 +558,22 @@ fn open_file(hwnd: HWND) {
 /// the file's layout is set here and nowhere else - New must not inherit
 /// the previous file's BOM or line endings.
 pub(super) fn open_path(hwnd: HWND, path: std::path::PathBuf) {
-    let (effect, title) = bundle(hwnd)
-        .with_bundle(|b| {
-            let effect = match super::file::read(&path) {
-                Ok(file) => {
-                    b.file_layout = file.layout;
-                    app::handle_open_done(
-                        &mut b.state,
-                        file.text,
-                        path.to_string_lossy().into_owned(),
-                    )
-                }
-                Err(kind) => app::handle_open_failed(
-                    &mut b.state,
-                    &app::Incident::OpenFailed {
-                        path: path.clone(),
-                        kind,
-                    },
-                ),
-            };
-            (effect, b.state.title())
+    let effects = bundle(hwnd)
+        .with_bundle(|b| match super::file::read(&path) {
+            Ok(file) => {
+                b.file_layout = file.layout;
+                app::handle_open_done(&mut b.state, file.text, path.to_string_lossy().into_owned())
+            }
+            Err(kind) => app::handle_open_failed(
+                &mut b.state,
+                &app::Incident::OpenFailed {
+                    path: path.clone(),
+                    kind,
+                },
+            ),
         })
-        .unwrap_or((Effect::Nothing, String::new()));
-    execute(hwnd, effect, &title);
+        .unwrap_or_else(Effects::none);
+    act(hwnd, effects);
 }
 
 /// File > Save As: ALWAYS the GetSaveFileNameW box, even when the
@@ -610,24 +599,19 @@ fn save_file_as(hwnd: HWND) {
         return; // cancelled, or failed: nothing was written
     };
     let doc = super::file::Text { text, layout };
-    let (effect, title) = bundle(hwnd)
-        .with_bundle(|b| {
-            let effect = match super::file::write(&path, &doc) {
-                Ok(()) => {
-                    app::handle_save_as_done(&mut b.state, path.to_string_lossy().into_owned())
-                }
-                Err(kind) => app::handle_save_as_failed(
-                    &mut b.state,
-                    &app::Incident::SaveFailed {
-                        path: path.clone(),
-                        kind,
-                    },
-                ),
-            };
-            (effect, b.state.title())
+    let effects = bundle(hwnd)
+        .with_bundle(|b| match super::file::write(&path, &doc) {
+            Ok(()) => app::handle_save_as_done(&mut b.state, path.to_string_lossy().into_owned()),
+            Err(kind) => app::handle_save_as_failed(
+                &mut b.state,
+                &app::Incident::SaveFailed {
+                    path: path.clone(),
+                    kind,
+                },
+            ),
         })
-        .unwrap_or((Effect::Nothing, String::new()));
-    execute(hwnd, effect, &title);
+        .unwrap_or_else(Effects::none);
+    act(hwnd, effects);
 }
 
 /// File > Save: write to the document's file (or ask for a name when it
@@ -657,22 +641,19 @@ fn save_file(hwnd: HWND) {
         }
     };
     let doc = super::file::Text { text, layout };
-    let (effect, title) = bundle(hwnd)
-        .with_bundle(|b| {
-            let effect = match super::file::write(&path, &doc) {
-                Ok(()) => app::handle_save_done(&mut b.state, path.to_string_lossy().into_owned()),
-                Err(kind) => app::handle_save_failed(
-                    &mut b.state,
-                    &app::Incident::SaveFailed {
-                        path: path.clone(),
-                        kind,
-                    },
-                ),
-            };
-            (effect, b.state.title())
+    let effects = bundle(hwnd)
+        .with_bundle(|b| match super::file::write(&path, &doc) {
+            Ok(()) => app::handle_save_done(&mut b.state, path.to_string_lossy().into_owned()),
+            Err(kind) => app::handle_save_failed(
+                &mut b.state,
+                &app::Incident::SaveFailed {
+                    path: path.clone(),
+                    kind,
+                },
+            ),
         })
-        .unwrap_or((Effect::Nothing, String::new()));
-    execute(hwnd, effect, &title);
+        .unwrap_or_else(Effects::none);
+    act(hwnd, effects);
 }
 
 /// The WM_COPYDATA type tag that means "open this path". The receiver
@@ -791,16 +772,16 @@ fn utf16_pos(s: &AppState) -> u32 {
     s.document[..s.caret_offset()].encode_utf16().count() as u32
 }
 
-fn move_vertical(b: &mut WindowBundle, up: bool, extend: bool) -> Effect {
+fn move_vertical(b: &mut WindowBundle, up: bool, extend: bool) -> Effects {
     let scroll_y = b.state.scroll_y;
     let from = utf16_pos(&b.state);
     let Some((from_x, _, _)) = b.renderer.caret_geometry(from, scroll_y) else {
-        return Effect::Nothing;
+        return Effects::none();
     };
     let goal_x = b.state.goal_x.unwrap_or(from_x);
     let Some((landed, landed_y, landed_h)) = b.renderer.line_step(from, up, goal_x, scroll_y)
     else {
-        return Effect::Nothing;
+        return Effects::none();
     };
     b.state.set_caret_utf16(landed as usize, extend);
     app::vertical_moved(&mut b.state, goal_x, landed_y, landed_h)
@@ -855,8 +836,11 @@ fn decode_setting_name(lparam: LPARAM) -> Option<String> {
 
 /// Applies a caret/selection move: make the caret visible and repaint.
 /// Called from inside a `with_bundle` closure; `InvalidateRect` does not pump.
-fn finish_caret_move(hwnd: HWND, b: &mut WindowBundle, effect: Effect) {
-    debug_assert!(matches!(effect, Effect::CaretMoved | Effect::Changed));
+fn finish_caret_move(hwnd: HWND, b: &mut WindowBundle, effects: Effects) {
+    debug_assert!(matches!(
+        effects.as_slice(),
+        [Effect::CaretMoved] | [Effect::Changed]
+    ));
     b.caret_visible = true;
     // SAFETY: `hwnd` is valid; a null rect means the whole client area.
     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
@@ -867,27 +851,22 @@ fn finish_caret_move(hwnd: HWND, b: &mut WindowBundle, effect: Effect) {
 /// `bundle(hwnd)` to apply the text or report a clipboard error.
 fn paste_clipboard(hwnd: HWND, clean: bool) {
     let read = clipboard::get_text(hwnd);
-    let (effect, title) = match read {
+    let effects = match read {
         // Open, but no text: nothing to paste, not an error.
         Ok(None) => return,
         Ok(Some(text)) => bundle(hwnd)
-            .with_bundle(|b| {
-                (
-                    app::handle_paste(&mut b.state, &text, clean),
-                    b.state.title(),
-                )
-            })
-            .unwrap_or((Effect::Nothing, String::new())),
+            .with_bundle(|b| app::handle_paste(&mut b.state, &text, clean))
+            .unwrap_or_else(Effects::none),
         // Busy: the user should know why Paste did nothing.
         Err(e) => {
             let incident = match clipboard::classify(&e) {
                 Some(clipboard::ClipboardError::Busy) => app::Incident::ClipboardBusy,
                 None => app::Incident::ClipboardFailed { operation: "Paste" },
             };
-            (Effect::Report(app::describe(&incident)), String::new())
+            Effects::one(Effect::Report(app::describe(&incident)))
         }
     };
-    execute(hwnd, effect, &title);
+    act(hwnd, effects);
 }
 
 /// Copies the title out of the state (a pure function of it, `app::title`)
@@ -904,27 +883,58 @@ pub(super) fn refresh_title(hwnd: HWND) {
     }
 }
 
-/// The one place an [`Effect`] becomes a Win32 call.
+/// Acts on a handler's effects, then brings the window's title back in
+/// line with the state. Every dispatch arm goes through here, so the
+/// title (the document, dirty, busy - what the taskbar and Alt+Tab show)
+/// can never go stale after a handler, whatever changed it. The old
+/// (effect, title) tuples threaded a title through eleven call sites;
+/// one forgot - and the title wiped bug (#65aab9b) was a hand-patch of
+/// exactly that. Nothing derived from the bundle is alive across this:
+/// ``execute`` may pump (a MessageBox, the clipboard). [PAIN] #27, #32.
+fn act(hwnd: HWND, effects: Effects) {
+    execute(hwnd, effects);
+    refresh_title(hwnd);
+}
+
+/// Asks the app to decide, then acts: the whole body of the message
+/// arms whose only job is to hand the app something and do what it
+/// says. The state is borrowed for the decision and released before
+/// ``act`` runs (the reentrancy rule). A window with no bundle yet
+/// (between ``CreateWindowExW`` and its first message) is simply not
+/// asked, so it is not acted on either.
+fn decide(hwnd: HWND, ask: impl FnOnce(&mut AppState) -> Effects) {
+    if let Some(effects) = bundle(hwnd).with(ask) {
+        act(hwnd, effects);
+    }
+}
+
+/// The only place an [`Effect`] becomes a Win32 call.
 ///
-/// Takes only owned data (`title` is borrowed from a caller-owned String,
-/// `text` is by value) and never touches the bundle: `MessageBoxW` PUMPS
-/// messages, so by the time it returns the bundle may have been freed
-/// behind it (the user closed the window under the box). Nothing derived
-/// from the bundle may be alive across this function ([PAIN] #27, #32).
-fn execute(hwnd: HWND, effect: Effect, title: &str) {
+/// Executes the list in order, one call per effect - and nothing else.
+/// The title is NOT set here: ``act`` refreshes it once, after the list,
+/// from the state - a handler that changed the document need not have
+/// remembered to say so.
+///
+/// Takes only owned data and never touches the bundle: `MessageBoxW`
+/// PUMPS messages, so by the time it returns the bundle may have been
+/// freed behind it (the user closed the window under the box). Nothing
+/// derived from the bundle may be alive across this function ([PAIN]
+/// #27, #32).
+fn execute(hwnd: HWND, effects: Effects) {
+    for effect in effects.into_iter() {
+        execute_one(hwnd, effect);
+    }
+}
+
+/// One effect -> one Win32 call.
+fn execute_one(hwnd: HWND, effect: Effect) {
     match effect {
-        Effect::Changed => {
-            // SAFETY: `hwnd` is valid; the HSTRING lives for the call.
-            let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(title)) };
+        // The title follows the state (``act``); a repaint is all this
+        // effect itself means.
+        Effect::Changed | Effect::CaretMoved => {
             // SAFETY: `hwnd` is valid; a null rect means the whole client.
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
         }
-        // Text unchanged: repaint only.
-        Effect::CaretMoved => {
-            // SAFETY: `hwnd` is valid; a null rect means the whole client.
-            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
-        }
-        Effect::Nothing => {}
         Effect::Report(error) => {
             // The app decided the wording (app::describe); this only shows
             // it. One button, so the answer is not interesting.

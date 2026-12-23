@@ -6,18 +6,18 @@
 // View state: scrolling, revealing the caret, and the status bar's text.
 // The floor measures; this module decides.
 
-use super::{AppState, Effect};
+use super::{AppState, Effect, Effects};
 
 /// Applies a vertical move the floor has resolved. `from_x` is where the
 /// caret started this run of vertical moves and `landed_x`/`landed_y` where
 /// it is now, in client DIPs. The goal column is captured once, on the first
 /// move, so later moves keep aiming at it across shorter lines.
-pub fn vertical_moved(s: &mut AppState, from_x: f32, landed_y: f32, caret_h: f32) -> Effect {
+pub fn vertical_moved(s: &mut AppState, from_x: f32, landed_y: f32, caret_h: f32) -> Effects {
     if s.goal_x.is_none() {
         s.goal_x = Some(from_x);
     }
     reveal(s, landed_y, caret_h);
-    Effect::CaretMoved
+    Effects::one(Effect::CaretMoved)
 }
 
 /// Called at paint time with the caret's fresh geometry. Brings the caret
@@ -102,22 +102,22 @@ pub fn clamp_scroll(s: &mut AppState) {
 }
 
 /// Scrolls by `delta` DIPs (mouse wheel). The caret does not move.
-pub fn scroll_by(s: &mut AppState, delta: f32) -> Effect {
+pub fn scroll_by(s: &mut AppState, delta: f32) -> Effects {
     let before = s.scroll_y;
     s.scroll_y += delta;
     clamp_scroll(s);
     if (s.scroll_y - before).abs() > f32::EPSILON {
-        Effect::CaretMoved
+        Effects::one(Effect::CaretMoved)
     } else {
-        Effect::Nothing
+        Effects::none()
     }
 }
 
-pub fn handle_resize(s: &mut AppState, width: i32, height: i32) -> Effect {
+pub fn handle_resize(s: &mut AppState, width: i32, height: i32) -> Effects {
     s.width = width;
     s.height = height;
     // No repaint needed: CS_HREDRAW|CS_VREDRAW forces one.
-    Effect::Nothing
+    Effects::none()
 }
 
 // Tests unwrap: that is what tests are for.
@@ -130,7 +130,10 @@ mod tests {
     #[test]
     fn first_vertical_move_adopts_the_caret_x_as_the_goal() {
         let mut s = doc("abc", 0);
-        assert_eq!(vertical_moved(&mut s, 34.0, 20.0, 18.0), Effect::CaretMoved);
+        assert_eq!(
+            vertical_moved(&mut s, 34.0, 20.0, 18.0),
+            Effects::one(Effect::CaretMoved)
+        );
         assert_eq!(s.goal_x, Some(34.0)); // the START x, not where it landed
     }
 
@@ -208,12 +211,12 @@ mod tests {
         let mut s = state();
         s.view_height = 100.0;
         s.content_height = 500.0;
-        assert_eq!(scroll_by(&mut s, 30.0), Effect::CaretMoved);
+        assert_eq!(scroll_by(&mut s, 30.0), Effects::one(Effect::CaretMoved));
         assert_eq!(s.scroll_y, 30.0);
-        assert_eq!(scroll_by(&mut s, 1000.0), Effect::CaretMoved);
+        assert_eq!(scroll_by(&mut s, 1000.0), Effects::one(Effect::CaretMoved));
         assert_eq!(s.scroll_y, 400.0);
-        assert_eq!(scroll_by(&mut s, 10.0), Effect::Nothing); // already at the end
-        assert_eq!(scroll_by(&mut s, -30.0), Effect::CaretMoved);
+        assert_eq!(scroll_by(&mut s, 10.0), Effects::none()); // already at the end
+        assert_eq!(scroll_by(&mut s, -30.0), Effects::one(Effect::CaretMoved));
         assert_eq!(s.scroll_y, 370.0);
     }
 
@@ -408,7 +411,7 @@ mod tests {
     fn resize_updates_view_state_only() {
         let mut s = state();
         s.document = "keep".into();
-        assert_eq!(handle_resize(&mut s, 800, 500), Effect::Nothing);
+        assert_eq!(handle_resize(&mut s, 800, 500), Effects::none());
         assert_eq!((s.width, s.height), (800, 500));
         assert_eq!(s.document, "keep");
     }
