@@ -48,6 +48,36 @@ pub use view::{
 /// the title bar, the About box, and whatever comes next.
 pub const APP_NAME: &str = "Rusty NotePad";
 
+// What the file dialog offers, as data. Which file types the Open and
+// Save boxes list, and what a bare name gets on Save, are the app's
+// to decide - a user who never opens the box still sees the choice in
+// the "Save as type" list - so it is answered here, beside MENU. An
+// app that edits something else changes these two constants and the
+// dialog follows; the floor never names an extension.
+
+/// One row of the file dialog's "Save as type" list: what the user
+/// reads (`label`) and what matches (`pattern`), a Win32 wildcard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileFilter {
+    pub label: &'static str,
+    pub pattern: &'static str,
+}
+
+/// Notepad is a text editor: text files, then everything.
+pub const FILE_FILTERS: &[FileFilter] = &[
+    FileFilter {
+        label: "Text files",
+        pattern: "*.txt",
+    },
+    FileFilter {
+        label: "All files",
+        pattern: "*.*",
+    },
+];
+
+/// What a bare name gets on Save ("notes" -> "notes.txt"), and what the
+/// dialog appends when the user omits it. No dot.
+pub const DEFAULT_EXT: &str = "txt";
 #[derive(Debug, Default)]
 pub struct AppState {
     pub document: String,
@@ -408,6 +438,42 @@ impl AppState {
 mod tests {
     use super::testing::{doc, state};
     use super::*;
+
+    // ---- file filters: the app's, as data --------------------------------
+
+    /// Notepad is a text editor: it offers text files, then
+    /// everything, and a bare name on Save gets `.txt`. An app that
+    /// edits something else changes THESE, and the dialog follows.
+    #[test]
+    fn notepad_filters_text_and_everything() {
+        assert_eq!(
+            FILE_FILTERS,
+            &[
+                FileFilter {
+                    label: "Text files",
+                    pattern: "*.txt",
+                },
+                FileFilter {
+                    label: "All files",
+                    pattern: "*.*",
+                },
+            ]
+        );
+        assert_eq!(DEFAULT_EXT, "txt");
+    }
+
+    /// The dialog builds its buffer by walking pairs; a filter with an
+    /// embedded NUL would end the string early and silently truncate
+    /// every filter after it. Caught here, where it is a unit test,
+    /// not at the dialog, where it is a mystery.
+    #[test]
+    fn no_filter_contains_a_nul() {
+        for f in FILE_FILTERS {
+            assert!(!f.label.contains('\0'), "{f:?}");
+            assert!(!f.pattern.contains('\0'), "{f:?}");
+        }
+        assert!(!DEFAULT_EXT.contains('\0'));
+    }
 
     // --- Effects: the handler answer is a LIST ----------------------------
 
