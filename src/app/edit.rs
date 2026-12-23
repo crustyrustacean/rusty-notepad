@@ -119,44 +119,6 @@ pub fn handle_paste(s: &mut AppState, text: &str, clean: bool) -> Effects {
     Effects::one(Effect::Changed)
 }
 
-/// Feeds one WM_CHAR code unit. Characters outside the BMP (emoji, rare CJK)
-/// arrive as two consecutive units: the first is parked until its partner
-/// arrives, and the pair is inserted as one character.
-pub fn handle_code_unit(s: &mut AppState, unit: u16) -> Effects {
-    match (s.pending_surrogate, unit) {
-        // Second half of a pair.
-        (Some(high), low @ 0xDC00..=0xDFFF) => {
-            s.pending_surrogate = None;
-            let c =
-                char::from_u32(0x10000 + ((high as u32 - 0xD800) << 10) + (low as u32 - 0xDC00))
-                    .unwrap_or(REPLACEMENT);
-            s.insert(c);
-            Effects::one(Effect::Changed)
-        }
-        // First half of a pair: park it and wait.
-        (None, high @ 0xD800..=0xDBFF) => {
-            s.pending_surrogate = Some(high);
-            Effects::none()
-        }
-        // A low half with no partner: not a character, dropped.
-        (_, 0xDC00..=0xDFFF) => Effects::none(),
-        // A parked high half interrupted by ordinary text: the half is dropped.
-        (Some(_), _) => {
-            s.pending_surrogate = None;
-            handle_char(s, unit_to_char(unit))
-        }
-        (None, _) => handle_char(s, unit_to_char(unit)),
-    }
-}
-
-/// A lone UTF-16 code unit as a character. Surrogate halves are not
-/// characters on their own, so they become U+FFFD.
-fn unit_to_char(unit: u16) -> char {
-    char::from_u32(unit as u32).unwrap_or(REPLACEMENT)
-}
-
-const REPLACEMENT: char = '\u{FFFD}';
-
 pub fn handle_delete(s: &mut AppState) -> Effects {
     if s.delete_selection() {
         return Effects::one(Effect::Changed);
@@ -452,59 +414,6 @@ mod tests {
         assert!(!s.dirty);
     }
 
-    #[test]
-    fn surrogate_pairs_become_one_char() {
-        let mut s = state();
-        // U+1F600 (grinning face) arrives as D83D DE00.
-        assert_eq!(handle_code_unit(&mut s, 0xD83D), Effects::none());
-        assert_eq!(s.document, ""); // parked, nothing inserted yet
-        assert_eq!(
-            handle_code_unit(&mut s, 0xDE00),
-            Effects::one(Effect::Changed)
-        );
-        assert_eq!(s.document, "\u{1F600}");
-        assert_eq!(s.caret, 1);
-        assert_eq!(s.pending_surrogate, None);
-    }
-
-    #[test]
-    fn code_units_round_trip_bmp_and_non_bmp() {
-        let text = "hi \u{1F600}\u{4e2d}\u{1D11E}!";
-        let mut s = state();
-        for unit in text.encode_utf16() {
-            handle_code_unit(&mut s, unit);
-        }
-        assert_eq!(s.document, text);
-        assert_eq!(s.caret, char_count(text));
-    }
-
-    #[test]
-    fn stray_low_surrogate_is_dropped() {
-        let mut s = state();
-        handle_code_unit(&mut s, 0xDE00);
-        assert_eq!(s.document, "");
-        assert!(!s.dirty);
-    }
-
-    #[test]
-    fn parked_high_surrogate_interrupted_by_text_is_dropped() {
-        let mut s = state();
-        handle_code_unit(&mut s, 0xD83D); // high half parks
-        handle_code_unit(&mut s, b'a' as u16); // ordinary text interrupts
-        assert_eq!(s.document, "a");
-        assert_eq!(s.pending_surrogate, None);
-    }
-
-    #[test]
-    fn ordinary_text_still_works_through_code_units() {
-        let mut s = state();
-        for unit in "ab\nc".encode_utf16() {
-            handle_code_unit(&mut s, unit);
-        }
-        assert_eq!(s.document, "ab\nc");
-        assert_eq!(s.caret, 4);
-    }
-
     // ---- caret: editing at position ---------------------------------------
 
     #[test]
@@ -774,11 +683,11 @@ mod tests {
     }
 
     #[test]
-    fn a_code_unit_replaces_the_selection_like_any_other_char() {
+    fn a_non_bmp_char_replaces_the_selection_like_any_other_char() {
         let mut s = doc("ab", 2);
         s.anchor = 0;
-        handle_code_unit(&mut s, 0xD83D);
-        handle_code_unit(&mut s, 0xDE00); // one emoji
+        // The floor decodes D83D DE00; the app gets the whole character.
+        handle_char(&mut s, '\u{1F600}');
         assert_eq!(s.document, "\u{1F600}");
         assert_eq!((s.caret, s.anchor), (1, 1));
     }

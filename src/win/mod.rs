@@ -109,6 +109,7 @@ pub fn run(window_title: &str, config: app::Config) -> Result<()> {
     let bundle = Box::new(airlock::WindowBundle {
         state: app::AppState::default(),
         file_layout: file::Layout::NEW,
+        pending_surrogate: None,
         renderer: d2d::D2dRenderer::new()?,
         caret_visible: true,
         focused: false,

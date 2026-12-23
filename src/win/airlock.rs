@@ -40,10 +40,44 @@ pub struct WindowBundle {
     /// from the read so saving puts it back. A fact about bytes, so the
     /// app never sees it. Set in open_path and nowhere else ([PAIN] #40).
     pub file_layout: super::file::Layout,
+    /// The high half of a UTF-16 surrogate pair, held between one WM_CHAR
+    /// and the next until the low half arrives ([`decode_char`]). A fact
+    /// about encoding, not about meaning - so it is the floor's, beside
+    /// the file layout, and not in `AppState`.
+    pub pending_surrogate: Option<u16>,
     pub renderer: D2dRenderer,
     /// Presentation-only: whether the caret is drawn this frame.
     pub caret_visible: bool,
     pub focused: bool,
+}
+
+impl WindowBundle {
+    /// A new, empty document - and a parked surrogate half is stale the
+    /// moment the document it belonged to is gone. `reset()` is the
+    /// app's (it clears the document, the caret, the view); the half is
+    /// the floor's; a new document needs both, and this is the one call
+    /// the floor makes for one. "D83D, New, a" must type "a", not
+    /// U+FFFD.
+    pub(super) fn reset_document(&mut self) {
+        self.state.reset();
+        self.pending_surrogate = None;
+    }
+
+    /// The real bundle, built without a window: the renderer's
+    /// factories and formats need no HWND (only a render target does),
+    /// so a unit test can hold a genuine one. Tests only.
+    #[cfg(test)]
+    #[allow(clippy::expect_used)] // a unit test may unwrap: that is its job
+    fn for_test() -> Self {
+        Self {
+            state: AppState::default(),
+            file_layout: super::file::Layout::NEW,
+            pending_surrogate: None,
+            renderer: D2dRenderer::new().expect("D2D factories in a unit test"),
+            caret_visible: true,
+            focused: false,
+        }
+    }
 }
 
 const CARET_TIMER_ID: usize = 1;
@@ -199,11 +233,18 @@ fn wndproc_inner(
 
         WM_CHAR => {
             let unit = (wparam.0 & 0xFFFF) as u16;
+            // Not `decide`: the pending half of a surrogate pair is the
+            // floor's own state, so this is the one arm that needs the
+            // whole bundle, not just the app's half of it. The floor
+            // decodes the encoding; the app gets a whole character.
             act(
                 hwnd,
                 b.with_bundle(|b| {
                     b.caret_visible = true;
-                    app::handle_code_unit(&mut b.state, unit)
+                    match decode_char(unit, &mut b.pending_surrogate) {
+                        Some(ch) => app::handle_char(&mut b.state, ch),
+                        None => Effects::none(),
+                    }
                 })
                 .unwrap_or_else(Effects::none),
             );
@@ -514,7 +555,7 @@ fn new_file(hwnd: HWND) {
             hwnd,
             bundle(hwnd)
                 .with_bundle(|b| {
-                    b.state.reset();
+                    b.reset_document();
                     Effects::one(Effect::Changed)
                 })
                 .unwrap_or_else(Effects::none),
@@ -858,11 +899,39 @@ fn paste_clipboard(hwnd: HWND, clean: bool) {
     act(hwnd, effects);
 }
 
+/// One WM_CHAR unit, decoded. Only the ENCODING is decided here: a
+/// character outside the BMP arrives as a surrogate pair across two
+/// messages, so the high half is held in `pending` until a low half
+/// completes it, and an orphaned half is dropped rather than passed on
+/// as garbage. Whether a decoded unit is text is the app's question
+/// (`handle_char` keeps `\r` as newline and `\u{8}` as Backspace), so
+/// nothing else is filtered - the boilerplate's version drops control
+/// characters because IT has no text input; notepad does.
+fn decode_char(unit: u16, pending: &mut Option<u16>) -> Option<char> {
+    // A held high surrogate, now completed by a low one: the pair.
+    if let Some(high) = pending.take()
+        && (0xDC00..=0xDFFF).contains(&unit)
+    {
+        let high_part = u32::from(high - 0xD800) << 10;
+        let code = 0x1_0000 + high_part + u32::from(unit - 0xDC00);
+        return char::from_u32(code);
+    }
+    match unit {
+        // A high surrogate: hold it for the next unit.
+        0xD800..=0xDBFF => {
+            *pending = Some(unit);
+            None
+        }
+        // A low surrogate with nothing held to join: not a character.
+        0xDC00..=0xDFFF => None,
+        _ => char::from_u32(u32::from(unit)),
+    }
+}
+
 /// Copies the title out of the state (a pure function of it, `app::title`)
 /// and sets it. Owned data; no borrow survives the call. Called once at
-/// startup - otherwise the window shows the bootstrap caption until the
-/// first Effect::Changed - and the natural home of the boilerplate's
-/// unconditional `refresh_title` once that pattern is ported.
+/// startup, and from `act` after every handler - so the title never goes
+/// stale after a handler, whatever changed it.
 pub(super) fn refresh_title(hwnd: HWND) {
     let title = bundle(hwnd).read(app::AppState::title);
     if let Some(title) = title {
@@ -969,9 +1038,11 @@ fn execute_one(hwnd: HWND, effect: Effect) {
     }
 }
 
+// Tests unwrap: that is what tests are for.
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{decode_copydata, mouse_px};
+    use super::{WindowBundle, decode_char, decode_copydata, mouse_px};
     use std::path::{Path, PathBuf};
     use windows::Win32::Foundation::LPARAM;
 
@@ -991,6 +1062,69 @@ mod tests {
         // Termination is a courtesy, not a requirement: the length is
         // authoritative and a sender may omit the NUL.
         assert_eq!(decode_copydata(p.as_bytes()), Some(PathBuf::from(&p)));
+    }
+
+    // ---- WM_CHAR: one UTF-16 unit in, at most one char out ----------------
+
+    /// A character in the Basic Multilingual Plane is one unit: straight
+    /// through. Surrogates aside, the floor does not judge the unit -
+    /// notepad's `\r` is a newline and `\u{8}` is Backspace, and that is
+    /// the app's call (handle_char), not the encoder's.
+    #[test]
+    fn a_bmp_char_decodes_to_itself() {
+        let mut pending = None;
+        assert_eq!(decode_char(0x0061, &mut pending), Some('a'));
+        assert_eq!(decode_char(0x00E9, &mut pending), Some('é'));
+        assert_eq!(decode_char(0x000D, &mut pending), Some('\r'));
+        assert_eq!(pending, None);
+    }
+
+    /// A character outside the BMP (an emoji, the rarer CJK ideographs)
+    /// is a SURROGATE PAIR: a high unit then a low one, in two WM_CHAR
+    /// messages. The first is held; the second completes it.
+    #[test]
+    fn a_surrogate_pair_is_joined_into_one_char() {
+        let mut pending = None;
+        // U+1F600 GRINNING FACE = D83D DE00
+        assert_eq!(decode_char(0xD83D, &mut pending), None);
+        assert_eq!(pending, Some(0xD83D));
+        assert_eq!(decode_char(0xDE00, &mut pending), Some('\u{1F600}'));
+        assert_eq!(pending, None);
+    }
+
+    /// A high surrogate with no low to follow is dropped, and does not
+    /// swallow the character that came after it.
+    #[test]
+    fn an_orphan_high_surrogate_is_dropped() {
+        let mut pending = Some(0xD83D);
+        assert_eq!(decode_char(0x0061, &mut pending), Some('a'));
+        assert_eq!(pending, None);
+    }
+
+    /// A low surrogate that arrives alone has nothing to join.
+    /// A new document starts with no half of a surrogate pair parked, so
+    /// "D83D, New, a" types "a" - not U+FFFD. The parked half is the
+    /// FLOOR's state now (a fact about encoding), so "a new document
+    /// makes it stale" is the floor's claim to test, made here where
+    /// the state lives. The app's `reset()` clears the document; this
+    /// is the one call that clears both, and the only way the floor
+    /// reaches `reset()` for a new document.
+    #[test]
+    fn a_new_document_forgets_a_parked_surrogate_half() {
+        let mut b = WindowBundle::for_test();
+        b.pending_surrogate = Some(0xD83D);
+        b.reset_document();
+        assert_eq!(b.pending_surrogate, None);
+        assert_eq!(b.state.document, "");
+        // And the very next unit is judged on its own.
+        assert_eq!(decode_char(0x0061, &mut b.pending_surrogate), Some('a'));
+    }
+
+    #[test]
+    fn a_lone_low_surrogate_is_dropped() {
+        let mut pending = None;
+        assert_eq!(decode_char(0xDE00, &mut pending), None);
+        assert_eq!(pending, None);
     }
 
     /// [PAIN] #34: the payload is hostile until proven otherwise.

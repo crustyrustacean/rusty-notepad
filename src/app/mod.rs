@@ -31,8 +31,8 @@ pub use config::{
 pub use consent::{Consent, ConsentOutcome, Pending, Verdict, discard_verdict, handle_consent};
 pub use edit::{
     Move, byte_offset, char_count, char_index_at, handle_backspace, handle_capture_lost,
-    handle_char, handle_click, handle_code_unit, handle_delete, handle_double_click, handle_drag,
-    handle_drag_end, handle_move, handle_paste, word_bounds,
+    handle_char, handle_click, handle_delete, handle_double_click, handle_drag, handle_drag_end,
+    handle_move, handle_paste, word_bounds,
 };
 pub use notice::{Incident, Notice, Question, Severity, about, describe};
 pub use theme::{
@@ -87,7 +87,6 @@ pub struct AppState {
     pub height: i32,
     pub caret: usize,  // char index into `document`; always <= char count
     pub anchor: usize, // selection start as a char index; equals `caret` when nothing is selected
-    pub pending_surrogate: Option<u16>, // high half of a split UTF-16 character
     // View state, all in DIPs (1/96 inch). The floor measures; the app decides.
     pub goal_x: Option<f32>, // x the caret aims for on Up/Down
     pub scroll_y: f32,       // text scrolled off the top; >= 0
@@ -408,7 +407,6 @@ impl AppState {
         self.goal_x = None;
         self.scroll_y = 0.0;
         self.caret_at_last_paint = None;
-        self.pending_surrogate = None;
         self.pending = None;
     }
 
@@ -808,25 +806,19 @@ otes	odo.txt"
     }
 
     /// reset clears the WHOLE view (fix-list C): scroll, goal column, the
-    /// caret memory, and the parked surrogate half. A parked high
-    /// surrogate surviving a New is the one that corrupts the next
-    /// keystroke: "D83D" + New + "a" must type "a", not U+FFFD.
+    /// caret memory. (The parked surrogate half used to be cleared here
+    /// too; it is the floor's state now, and the floor's own test -
+    /// `a_new_document_forgets_a_parked_surrogate_half` - owns that
+    /// claim.)
     #[test]
-    fn reset_clears_the_view_and_the_parked_surrogate() {
+    fn reset_clears_the_view() {
         let mut s = doc("long\nline", 5);
         s.scroll_y = 120.0;
         s.goal_x = Some(88.0);
-        s.pending_surrogate = Some(0xD83D);
         s.reset();
         assert_eq!(s.scroll_y, 0.0);
         assert_eq!(s.goal_x, None);
-        assert_eq!(s.pending_surrogate, None);
         assert_eq!(s.caret_at_last_paint, None);
-        handle_char(&mut s, 'a');
-        assert_eq!(
-            s.document, "a",
-            "the stale surrogate half leaked into the new document"
-        );
     }
 
     /// The title shows the FILE name, not the path: once the Save As
