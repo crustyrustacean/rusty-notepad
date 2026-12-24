@@ -19,6 +19,67 @@ Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
   e2e scenario reads it from ink, and against the previous binary says
   "7.22 columns in; want 4".
 
+## [0.14.0] - 2026-12-23
+
+The floor release: the boilerplate's 1.3.0 architecture back-ported
+whole, so a copied app and its starter speak the same vocabulary. No
+menu row, key, or dialog changes; what changes is how a handler
+answers, who owns a drag, where UTF-16 is decoded, and where the file
+dialog's types live. One new e2e scenario, `selection_drag_lifecycle`.
+
+### Changed
+
+- **A handler answers with `Effects`, a list** (`68f11b0`). A handler
+  returned one `Effect` and the floor threaded a `(effect, title)` tuple
+  through eleven call sites, one of which forgot the title (#4's bug
+  class). `Effect::Nothing` is gone - "do nothing" is the empty list -
+  so every variant is a thing the floor does, and a handler that wants
+  a repaint and some work says both. `act(hwnd, effects)` executes the
+  list and then refreshes the title from the state, unconditionally;
+  `decide(hwnd, ask)` is the ask-then-act shape for an arm with no
+  state of its own. Cut is the first handler that needed two effects:
+  clipboard first, then the state change.
+- **The drag belongs to the app** (`74a40f2`). A left-button drag kept
+  its state on the floor - a `selecting` flag on `WindowBundle`, with
+  `SetCapture`/`ReleaseCapture` called inline from three message arms -
+  so the app never knew a drag was happening. `AppState.dragging` is app
+  state now; `Effect::Capture(bool)` is the app asking for the capture;
+  `WM_LBUTTONUP` and `WM_CAPTURECHANGED` hand the app
+  `handle_drag_end` / `handle_capture_lost`, and the release goes
+  through the effect. The floor holds no drag state. Covered by five
+  unit tests and the `selection_drag_lifecycle` e2e scenario, which
+  proves a move after the release does not extend the selection.
+- **The file dialog's types are the app's data** (`266251c`).
+  `dialog.rs` named the file types itself - a hand-built
+  `"Text files\0*.txt\0All files\0*.*\0\0"` buffer and a literal
+  `w!("txt")`. `FileFilter`, `FILE_FILTERS` and `DEFAULT_EXT` live in
+  `app` beside `MENU`; the floor's `encode_filters` walks them and names
+  no extension anywhere. The dialog's input is byte-for-byte what it
+  was (`notepads_filters_encode_to_the_documented_string`), so the Open
+  and Save boxes look exactly as before.
+- **UTF-16 is decoded at the door** (`f23e31a`). The app received
+  WM_CHAR's raw code units and paired surrogate halves itself, with a
+  `pending_surrogate` parked in `AppState` that `reset()` had to clear.
+  The pairing is a fact about encoding, so it is the floor's:
+  `WindowBundle.pending_surrogate` and `decode_char` in `airlock.rs`,
+  and the app's text input is one `char`. `decode_char` filters only
+  surrogates - `\r` as newline and `\u{8}` as Backspace stay
+  `handle_char`'s decision. `WindowBundle::reset_document` clears the
+  document and the parked half together for File > New. The app's
+  `handle_code_unit` is gone.
+- **Comments describe the code, not the road to it** (`bae9731`), and
+  the migration-only `impl From<Effect> for Effects` is removed.
+
+### Untested
+
+- A real pointer drag across the window edge under capture. The harness
+  posts messages, which bypass the input machinery and never set
+  capture; `capture_holder` (a `GetGUIThreadInfo` probe) can assert only
+  that no capture is held while idle.
+- A non-BMP character from a real keyboard or IME. The harness posts
+  `WM_CHAR` units, which is the same path, but the pairing is the
+  floor's now and a real IME is the try-by-hand.
+
 ## [0.13.0] - 2026-12-20
 
 The CLI window-size and high-priority bug-fix release: optional
