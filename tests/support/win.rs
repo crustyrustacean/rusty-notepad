@@ -773,6 +773,8 @@ fn open_clipboard() -> windows::core::Result<()> {
     use windows::Win32::System::DataExchange::OpenClipboard;
     let mut last = Ok(());
     for attempt in 0..10 {
+        // SAFETY: OpenClipboard only takes the lock; nothing is read or
+        // written under it here, and a failed call releases nothing.
         last = unsafe { OpenClipboard(None) };
         if last.is_ok() {
             return Ok(());
