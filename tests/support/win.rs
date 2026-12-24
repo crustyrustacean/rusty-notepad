@@ -755,18 +755,45 @@ unsafe extern "system" fn cb_dump(c: HWND, _l: LPARAM) -> windows::core::BOOL {
 
 // ---- clipboard -------------------------------------------------------------
 
+/// Opens the clipboard, retrying while another process holds it - the
+/// app's own policy (`win::clipboard::take`), for the same reason: the
+/// clipboard is one lock for the whole desktop, and "access denied" means
+/// someone else has it *now*, not that it is broken.
+///
+/// Who else has it, in a test run? The app under test. `copy_selection`
+/// posts Copy and then polls `clipboard_text` until the sentinel is
+/// gone - and the app, answering that Copy, opens the clipboard to write
+/// it. Poll and write contend for one lock; when the poll lands in the
+/// app's few microseconds of ownership, the one-shot open saw "access
+/// denied" and failed the scenario (`selection_highlight`, 1 run in 6).
+/// A one-shot open was a claim that nobody else is using the desktop's
+/// clipboard, which a harness polling a live app is not entitled to.
+/// Ten tries, 10 ms apart, as the app does; `Err` only if all ten fail.
+fn open_clipboard() -> windows::core::Result<()> {
+    use windows::Win32::System::DataExchange::OpenClipboard;
+    let mut last = Ok(());
+    for attempt in 0..10 {
+        last = unsafe { OpenClipboard(None) };
+        if last.is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10 * (attempt + 1)));
+    }
+    last
+}
+
 /// The clipboard's text, if it has any: CF_UNICODETEXT, copied out while
 /// the clipboard is open (the handle is valid only that long).
 pub fn clipboard_text() -> Option<String> {
     use windows::Win32::System::DataExchange::{
-        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable,
     };
     use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     use windows::Win32::System::Ole::CF_UNICODETEXT;
     // SAFETY: opened, read, closed in this scope; the handle is locked,
     // copied, and unlocked before `CloseClipboard`.
     unsafe {
-        OpenClipboard(None).ok()?;
+        open_clipboard().ok()?;
         let out = (|| {
             IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).ok()?;
             let handle = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
@@ -788,9 +815,7 @@ pub fn clipboard_text() -> Option<String> {
 /// Puts `text` on the clipboard as CF_UNICODETEXT; the system owns the
 /// memory from then on. Mirrors the app's own `clipboard::set_text`.
 pub fn set_clipboard_text(text: &str) -> super::app::Result<()> {
-    use windows::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-    };
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, SetClipboardData};
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
     use windows::Win32::System::Ole::CF_UNICODETEXT;
     let mut wide: Vec<u16> = text.encode_utf16().collect();
@@ -799,9 +824,7 @@ pub fn set_clipboard_text(text: &str) -> super::app::Result<()> {
     // unlocked, and handed to `SetClipboardData`, which owns it on
     // success; on failure it is freed here.
     unsafe {
-        OpenClipboard(None)
-            .map(|_| ())
-            .map_err(|e| super::app::Failure(format!("OpenClipboard: {e}")))?;
+        open_clipboard().map_err(|e| super::app::Failure(format!("OpenClipboard: {e}")))?;
         let result = (|| {
             EmptyClipboard().ok()?;
             let memory = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2).ok()?;
