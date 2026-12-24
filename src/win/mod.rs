@@ -29,6 +29,10 @@ use windows::Win32::{
 };
 use windows::core::{HSTRING, Result};
 
+/// Geometry the harness asserts against, so it imports the number
+/// rather than spelling it. The same door `app::LIGHT` uses.
+pub use d2d::TAB_COLUMNS;
+
 use crate::app;
 
 /// Creates the window, installs the menu, and pumps messages until WM_QUIT.

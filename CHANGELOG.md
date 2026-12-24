@@ -5,6 +5,20 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
+## [Unreleased]
+
+### Fixed
+
+- **A tab advances four columns.** DirectWrite was tabbing 64 DIPs -
+  7.3 columns, measured - which is the "Tab jumps ten spaces" a user
+  saw. `TAB_COLUMNS` is a `win::d2d` constant, and the tab stop is
+  derived from the font's own advance (a ten-character run, measured)
+  rather than guessed, so it stays right if the font or size changes.
+  The document still holds a real `\t`. Proven twice: a unit test reads
+  the position back from DirectWrite; the `tab_advances_four_columns`
+  e2e scenario reads it from ink, and against the previous binary says
+  "7.22 columns in; want 4".
+
 ## [0.13.0] - 2026-12-20
 
 The CLI window-size and high-priority bug-fix release: optional

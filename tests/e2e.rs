@@ -602,6 +602,64 @@ fn selection_highlight() {
     });
 }
 
+/// A tab advances exactly `TAB_COLUMNS` columns - as a user sees it:
+/// where the glyph after a tab lands, in pixels, against a column
+/// measured from the same screen. Both numbers are read from ink, so
+/// the claim is about what was painted. Before the tab stop was set,
+/// the glyph landed 7.3 columns in ("Tab jumps ten spaces").
+#[test]
+#[ignore]
+fn tab_advances_four_columns() {
+    support::run("tab advances four columns", || {
+        let mut app = App::launch(&[])?;
+
+        // One column: the span of thirty glyphs, divided by thirty.
+        // (Thirty, not ten: `text_bbox` waits for a run wider than 100
+        // px, and ten columns are fewer than that at 100% scale.)
+        app.type_text("012345678901234567890123456789");
+        let run = app.text_bbox()?;
+        let column = (run.right - run.left) as f32 / 30.0;
+
+        // The glyph after a tab: replace the document with "\tX", then
+        // the ink that is painted IS the X, so its left edge is where
+        // the tab put it.
+        app.command(Command::SelectAll.id());
+        app.type_text("\tX");
+        app.sync();
+        let x_at = wait_for("the tabbed line to be painted", secs(5), || {
+            let b = win::capture(app.hwnd).ok()?;
+            let paper = b.rgb(b.w / 2, b.h / 2);
+            // Ink anywhere in the top half, right of the margin.
+            let r = b.ink_bbox(
+                RECT {
+                    left: 1,
+                    top: 0,
+                    right: b.w,
+                    bottom: b.h / 2,
+                },
+                paper,
+            )?;
+            (r.right - r.left > 0 && r.right - r.left < column as i32 * 2).then_some(r.left)
+        })?;
+
+        let advanced = (x_at - run.left) as f32 / column;
+        let want = rusty_notepad::win::TAB_COLUMNS as f32;
+        // Within a tenth of a column - a pixel is a fraction of one, so
+        // a tighter claim would be about the capture, not the tab. As an
+        // integer BEFORE the `check!`: its `!$cond` on a float comparison
+        // trips clippy's `negated-partial-comparison`.
+        let off_by_tenths = ((advanced - want).abs() * 10.0).ceil() as i32;
+        check!(
+            "a tab advances TAB_COLUMNS columns",
+            off_by_tenths <= 1,
+            "X after a tab is {advanced:.2} columns in; want {}",
+            rusty_notepad::win::TAB_COLUMNS
+        );
+        app.discard_and_close()?;
+        Ok(())
+    });
+}
+
 /// A click places the caret: a character typed afterwards lands where
 /// the click was - inside the line, not at either end.
 #[test]

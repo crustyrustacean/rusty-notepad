@@ -57,6 +57,11 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 pub const FONT_FAMILY: &str = "Consolas";
 pub const FONT_SIZE: f32 = 16.0;
+/// How many columns a tab advances. The font is monospaced, so "a
+/// column" is one character's advance and the tab stop is derived from
+/// it at `FONT_SIZE` (`tab_stop`) - a tab lines up with the caret's
+/// own column moves. The document still holds a real `\t`.
+pub const TAB_COLUMNS: u32 = 4;
 /// Left/top inset of the text layout within the client area, in DIPs.
 pub const MARGIN: f32 = 8.0;
 const CARET_WIDTH: f32 = 2.0;
@@ -146,6 +151,20 @@ impl D2dRenderer {
         };
         // A status pane never wraps. SAFETY: COM method on a live format.
         unsafe { status_format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)? }
+        // A tab is TAB_COLUMNS of the font's own advance, measured from a
+        // ten-character run rather than guessed: stays right if the font
+        // or size changes. DirectWrite's default here is 64 DIPs.
+        // SAFETY: COM methods on a live factory and format; `probe` is a
+        // valid UTF-16 slice and `text_format` was created above.
+        let tab_stop = unsafe {
+            let probe: Vec<u16> = "0123456789".encode_utf16().collect();
+            let ten = dwrite.CreateTextLayout(&probe, &text_format, 3000.0, 300.0)?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            ten.GetMetrics(&mut m)?;
+            m.widthIncludingTrailingWhitespace / 10.0 * TAB_COLUMNS as f32
+        };
+        // SAFETY: COM method on a live format.
+        unsafe { text_format.SetIncrementalTabStop(tab_stop)? }
 
         Ok(Self {
             factory,
@@ -720,6 +739,46 @@ mod tests {
         assert!(
             r.selection_rects(1, 0, 0.0).is_empty(),
             "an empty range selects nothing"
+        );
+    }
+
+    /// A tab advances exactly TAB_COLUMNS columns - the font's own
+    /// advance, measured, not a number guessed at - so a tab-indented
+    /// block lines up with the columns the caret moves in. Without the
+    /// call DirectWrite tabbed 64 DIPs - 7.3 columns, measured - which is
+    /// the "Tab jumps ten spaces" a user sees.
+    #[test]
+    fn a_tab_advances_four_columns() {
+        let mut r = D2dRenderer::new().expect("D2D and DWrite factories");
+        // One column: the width of a ten-character run, divided by ten.
+        let wide: Vec<u16> = "0123456789".encode_utf16().collect();
+        // SAFETY: as above.
+        let ten = unsafe {
+            r.dwrite
+                .CreateTextLayout(&wide, &r.text_format, 3000.0, 300.0)
+        }
+        .expect("text layout");
+        let mut m = DWRITE_TEXT_METRICS::default();
+        // SAFETY: out-pointer to an initialized local; `ten` is live.
+        unsafe { ten.GetMetrics(&mut m) }.expect("metrics");
+        let column = m.widthIncludingTrailingWhitespace / 10.0;
+
+        // Where does the character after a tab start?
+        let wide: Vec<u16> = "\tX".encode_utf16().collect();
+        // SAFETY: as above.
+        r.layout = Some(
+            unsafe {
+                r.dwrite
+                    .CreateTextLayout(&wide, &r.text_format, 3000.0, 300.0)
+            }
+            .expect("text layout"),
+        );
+        let (x_of_x, _, _) = r.caret_geometry(1, 0.0).expect("the X has a position");
+        let want = MARGIN + TAB_COLUMNS as f32 * column;
+        assert!(
+            (x_of_x - want).abs() < 0.05,
+            "X after a tab is at {x_of_x:.2}, want {want:.2} (tab = {} columns of {column:.2})",
+            TAB_COLUMNS
         );
     }
 
