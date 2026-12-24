@@ -247,9 +247,8 @@ goes here, in one line, and nowhere else twice.
 The README's "Not yet" line is the user-facing version; this is the
 working one. In the order the need will be felt:
 
-- **Undo/redo.** The next editing primitive; every caret move already
-  goes through one `move_caret(to, extend)`, which is where the history
-  hook goes.
+- **Keyboard navigation and menu polish.** See Phase 1 of `ROADMAP.md`;
+  route caret moves through `move_caret(to, extend)` to end typing runs.
 - **A scrollbar control, and horizontal scroll** (nothing to scroll
   horizontally until text stops wrapping).
 - **An HTTP fetcher** — the server-knowledge bridge: an async runtime,

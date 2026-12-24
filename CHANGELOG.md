@@ -5,6 +5,21 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
+## [Unreleased]
+
+### Added
+
+- **Edit > Undo (Ctrl+Z) and Redo (Ctrl+Y).** Consecutive typing groups
+  into a single step. Cut, Paste, Paste Clean, Delete and Backspace are
+  individual steps. Undo restores the caret and selection. Save and Save
+  As mark the clean step without clearing history; New and Open start
+  fresh. The editor retains changed text rather than document snapshots.
+
+### Untested
+
+- Physical shortcuts and clicking the menu rows by hand. The harness
+  reads the menu, checks the accelerator table and posts the commands.
+
 ## [0.13.0] - 2026-12-20
 
 The CLI window-size and high-priority bug-fix release: optional

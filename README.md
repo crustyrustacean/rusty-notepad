@@ -26,10 +26,14 @@ Win32 API underneath, and nothing else.
 - **Shell** — status bar (line, column, size, scale); scroll by wheel;
   single instance — a second launch hands its file to the first; appears
   under "Open with" for `.txt` when installed.
+- **Undo and Redo** — Ctrl+Z and Ctrl+Y, also at the top of Edit.
+  Consecutive typing is one step. Moving the caret, starting a new line
+  or saving ends the run. Undo restores a replaced selection. Returning
+  to the saved step clears the `*`; editing after undo drops redo.
 - **Keys** — Ctrl+S save, Ctrl+Shift+S save as, Ctrl+X/C/V cut, copy,
   paste, Ctrl+Shift+V paste clean, Ctrl+A select all. The menu shows them.
 
-Not yet: undo/redo, a scrollbar control, horizontal scroll, find/replace,
+Not yet: a scrollbar control, horizontal scroll, find/replace,
 printing — see [`ROADMAP.md`](ROADMAP.md) for the full plan toward
 Windows 2000–10 classic Notepad parity.
 

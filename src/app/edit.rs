@@ -42,35 +42,17 @@ impl AppState {
         self.move_caret(chars, extend);
     }
 
-    /// Inserts at the caret, replacing any selection. The caret ends up
-    /// after the inserted character with nothing selected.
-    ///
-    /// An edit forgets the goal column: the next Up/Down aims at where the
-    /// caret now IS, not at an x captured before the text changed.
     fn insert(&mut self, c: char) {
-        self.delete_selection();
-        let at = self.caret_offset();
-        self.document.insert(at, c);
-        self.caret += 1;
-        self.anchor = self.caret;
-        self.goal_x = None;
-        self.dirty = true;
+        let range = self.selection().unwrap_or(self.caret..self.caret);
+        self.replace(range, c.encode_utf8(&mut [0; 4]), c != '\n');
     }
 
-    /// Removes the selected text and puts the caret at where it started.
-    /// Returns whether anything was deleted.
     pub(super) fn delete_selection(&mut self) -> bool {
         let Some(range) = self.selection() else {
             self.goal_x = None;
             return false;
         };
-        let start = byte_offset(&self.document, range.start);
-        let end = byte_offset(&self.document, range.end);
-        self.document.replace_range(start..end, "");
-        self.caret = range.start;
-        self.anchor = range.start;
-        self.goal_x = None;
-        self.dirty = true;
+        self.replace(range, "", false);
         true
     }
 }
@@ -109,13 +91,8 @@ pub fn handle_paste(s: &mut AppState, text: &str, clean: bool) -> Effects {
     if text.is_empty() {
         return Effects::none();
     }
-    s.delete_selection();
-    let at = byte_offset(&s.document, s.caret);
-    s.document.insert_str(at, &text);
-    let moved = text.chars().count();
-    s.caret += moved;
-    s.anchor = s.caret;
-    s.dirty = true;
+    let range = s.selection().unwrap_or(s.caret..s.caret);
+    s.replace(range, &text, false);
     Effects::one(Effect::Changed)
 }
 
@@ -123,15 +100,11 @@ pub fn handle_delete(s: &mut AppState) -> Effects {
     if s.delete_selection() {
         return Effects::one(Effect::Changed);
     }
-    let at = s.caret_offset();
-    match s.document[at..].chars().next() {
-        Some(c) => {
-            s.document.replace_range(at..at + c.len_utf8(), "");
-            s.dirty = true;
-            Effects::one(Effect::Changed)
-        }
-        None => Effects::none(), // caret at end of document
+    if s.caret == char_count(&s.document) {
+        return Effects::none();
     }
+    s.replace(s.caret..s.caret + 1, "", false);
+    Effects::one(Effect::Changed)
 }
 
 pub fn handle_backspace(s: &mut AppState) -> Effects {
@@ -141,15 +114,7 @@ pub fn handle_backspace(s: &mut AppState) -> Effects {
     if s.caret == 0 {
         return Effects::none();
     }
-    let end = s.caret_offset();
-    let start = s.document[..end]
-        .char_indices()
-        .last()
-        .map_or(0, |(i, _)| i);
-    s.document.replace_range(start..end, "");
-    s.caret -= 1;
-    s.anchor = s.caret;
-    s.dirty = true;
+    s.replace(s.caret - 1..s.caret, "", false);
     Effects::one(Effect::Changed)
 }
 
@@ -293,7 +258,7 @@ pub fn handle_capture_lost(s: &mut AppState) -> Effects {
 /// A double-click at char `index`: select the word there.
 pub fn handle_double_click(s: &mut AppState, index: usize) -> Effects {
     let word = word_bounds(&s.document, index);
-    s.caret = word.end;
+    s.move_caret(word.end, false);
     s.anchor = word.start;
     s.goal_x = None;
     Effects::one(Effect::CaretMoved)

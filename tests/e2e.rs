@@ -5,7 +5,7 @@
 //!
 //! `#[ignore]`d by default - it needs a visible, UNLOCKED desktop (a
 //! locked one composites nothing; every pixel check reads black). The
-//! gate runs it: `cargo test --test e2e -- --ignored`. Sixteen scenarios,
+//! gate runs it: `cargo test --test e2e -- --ignored`. Seventeen scenarios,
 //! ~9 s. This header is the one place the count is written down - change
 //! it when you add or remove a scenario. Each `#[test]` is one scenario; each scenario is a sequence of
 //! `check!`s, and every wait names what it is waiting for.
@@ -1020,6 +1020,42 @@ fn cli_window_size_and_file() {
             app.title()
         );
         app.close()?;
+        Ok(())
+    });
+}
+
+#[test]
+#[ignore]
+fn undo_redo_restores_selection_and_saved_title() {
+    support::run("undo and redo", || {
+        let mut app = App::launch(&[])?;
+        let menus = win::menu_rows(app.hwnd)?;
+        let command = |name: &str| {
+            menus
+                .iter()
+                .find(|m| m.label == "Edit")
+                .and_then(|m| m.rows.iter().find(|row| row.text == name))
+                .map(|row| row.id)
+        };
+        let (Some(undo), Some(redo)) = (command("Undo"), command("Redo")) else {
+            return support::fail("expected Edit > Undo and Redo");
+        };
+        app.type_text("original");
+        app.wait_dirty()?;
+        app.command(undo);
+        app.wait_clean()?;
+        app.command(redo);
+        app.wait_dirty()?;
+        app.command(Command::SelectAll.id());
+        app.type_text("new");
+        app.command(undo);
+        check!(
+            "Undo restores the selected text",
+            app.copy_selection(|_| true)? == "original"
+        );
+        app.command(redo);
+        check!("Redo restores the replacement", app.copy_all()? == "new");
+        app.discard_and_close()?;
         Ok(())
     });
 }
