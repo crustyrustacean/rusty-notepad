@@ -17,6 +17,7 @@ mod command;
 mod config;
 mod consent;
 mod edit;
+mod history;
 mod notice;
 #[cfg(test)]
 mod testing;
@@ -81,6 +82,7 @@ pub const DEFAULT_EXT: &str = "txt";
 #[derive(Debug, Default)]
 pub struct AppState {
     pub document: String,
+    history: history::History,
     pub file_name: Option<String>, // None = Untitled
     pub dirty: bool,               // unsaved changes exist
     pub width: i32,                // client size, kept current by Resize
@@ -117,6 +119,7 @@ impl AppState {
     /// Moves the caret. `extend` keeps the anchor so the selection grows or
     /// shrinks; otherwise the anchor follows and nothing is selected.
     pub fn move_caret(&mut self, to: usize, extend: bool) {
+        self.history.break_typing();
         self.caret = to.min(char_count(&self.document));
         if !extend {
             self.anchor = self.caret;
@@ -184,6 +187,7 @@ impl AppState {
 /// The write succeeded: the document is clean under `path`.
 pub fn handle_save_done(s: &mut AppState, path: String) -> Effects {
     s.file_name = Some(path);
+    s.history.mark_saved();
     s.dirty = false;
     Effects::one(Effect::Changed)
 }
@@ -197,9 +201,7 @@ pub fn handle_save_failed(_s: &mut AppState, incident: &Incident) -> Effects {
 /// here on, a plain Save writes there - which is the point of the
 /// feature, and the only difference from `handle_save_done`.
 pub fn handle_save_as_done(s: &mut AppState, path: String) -> Effects {
-    s.file_name = Some(path);
-    s.dirty = false;
-    Effects::one(Effect::Changed)
+    handle_save_done(s, path)
 }
 
 /// Save As failed. The document keeps its OLD name and its dirty flag:
@@ -211,6 +213,7 @@ pub fn handle_save_as_failed(_s: &mut AppState, incident: &Incident) -> Effects 
 /// A file was read: it becomes the document, named and clean, caret at
 /// the start.
 pub fn handle_open_done(s: &mut AppState, text: String, path: String) -> Effects {
+    s.history = history::History::default();
     s.document = text;
     s.file_name = Some(path);
     s.dirty = false;
@@ -347,6 +350,8 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
         // states here: the floor must ask for the name, every time.
         Command::FileSaveAs => Effects::one(Effect::SaveDocumentAs),
         Command::Exit => Effects::one(Effect::Quit),
+        Command::Undo => s.undo(),
+        Command::Redo => s.redo(),
         Command::Cut => {
             let taken = s.selected_text().to_string();
             if taken.is_empty() {
@@ -381,6 +386,7 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
 
 impl AppState {
     pub fn reset(&mut self) {
+        self.history = history::History::default();
         self.document.clear();
         self.caret = 0;
         self.anchor = 0;
@@ -978,5 +984,114 @@ otes	odo.txt"
         assert_eq!(s.save_as_suggestion(), None);
         s.file_name = Some(r"C:\notes\old.txt".into());
         assert_eq!(s.save_as_suggestion(), Some(r"C:\notes\old.txt".to_owned()));
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::{testing::doc, *};
+
+    fn shortcut(s: &mut AppState, key: char) -> Effects {
+        let command = Command::ALL
+            .iter()
+            .find(|c| c.accel() == Some((key, true, false)))
+            .unwrap_or_else(|| panic!("missing Ctrl+{key}"));
+        handle_command(s, *command)
+    }
+
+    #[test]
+    fn typing_groups_until_navigation_or_newline() {
+        let mut s = AppState::default();
+        for c in "a😀".chars() {
+            handle_char(&mut s, c);
+        }
+        s.move_caret(0, false);
+        s.move_caret(2, false);
+        for c in "bc\rd".chars() {
+            handle_char(&mut s, c);
+        }
+        for want in ["a😀bc\n", "a😀bc", "a😀", ""] {
+            assert_eq!(shortcut(&mut s, 'Z').as_slice(), &[Effect::Changed]);
+            assert_eq!(s.document, want);
+        }
+        assert!(!s.dirty);
+        assert!(shortcut(&mut s, 'Z').is_empty());
+        for want in ["a😀", "a😀bc", "a😀bc\n", "a😀bc\nd"] {
+            shortcut(&mut s, 'Y');
+            assert_eq!(s.document, want);
+        }
+        assert!(shortcut(&mut s, 'Y').is_empty());
+    }
+
+    #[test]
+    fn replacement_restores_backwards_selection_and_replays_clean_text() {
+        let mut s = doc("é😀x!", 3);
+        s.move_caret(1, true);
+        handle_paste(&mut s, "…\r\nΩ", true);
+        shortcut(&mut s, 'Z');
+        assert_eq!((&*s.document, s.caret, s.anchor), ("é😀x!", 1, 3));
+        shortcut(&mut s, 'Y');
+        assert_eq!((&*s.document, s.caret, s.anchor), ("é...\nΩ!", 6, 6));
+    }
+
+    #[test]
+    fn cut_delete_backspace_and_paste_are_independent_steps() {
+        let mut s = doc("a😀b", 1);
+        handle_delete(&mut s);
+        handle_backspace(&mut s);
+        handle_paste(&mut s, "xy", false);
+        handle_command(&mut s, Command::SelectAll);
+        handle_command(&mut s, Command::Cut);
+        for want in ["xyb", "b", "ab", "a😀b"] {
+            assert_eq!(shortcut(&mut s, 'Z').as_slice(), &[Effect::Changed]);
+            assert_eq!(s.document, want);
+        }
+        for want in ["ab", "b", "xyb", ""] {
+            assert_eq!(shortcut(&mut s, 'Y').as_slice(), &[Effect::Changed]);
+            assert_eq!(s.document, want);
+        }
+    }
+
+    #[test]
+    fn saves_mark_history_and_a_fork_cannot_look_saved() {
+        let mut s = AppState::default();
+        handle_char(&mut s, 'a');
+        handle_save_as_done(&mut s, "a.txt".into());
+        handle_char(&mut s, 'b');
+        shortcut(&mut s, 'Z');
+        assert_eq!(s.document, "a");
+        assert!(!s.dirty);
+        shortcut(&mut s, 'Y');
+        assert!(s.dirty);
+        handle_save_done(&mut s, "a.txt".into());
+        shortcut(&mut s, 'Z');
+        assert!(s.dirty);
+        handle_delete(&mut s);
+        shortcut(&mut s, 'Y');
+        assert!(!s.dirty);
+        shortcut(&mut s, 'Z');
+        handle_char(&mut s, 'c');
+        assert!(shortcut(&mut s, 'Y').is_empty());
+        shortcut(&mut s, 'Z');
+        shortcut(&mut s, 'Y');
+        assert_eq!(s.document, "ac");
+        assert!(s.dirty);
+    }
+
+    #[test]
+    fn new_and_open_drop_both_directions() {
+        for open in [false, true] {
+            let mut s = AppState::default();
+            handle_char(&mut s, 'x');
+            handle_paste(&mut s, "y", false);
+            shortcut(&mut s, 'Z');
+            if open {
+                handle_open_done(&mut s, "file".into(), "f".into());
+            } else {
+                s.reset();
+            }
+            assert!(shortcut(&mut s, 'Z').is_empty());
+            assert!(shortcut(&mut s, 'Y').is_empty());
+        }
     }
 }

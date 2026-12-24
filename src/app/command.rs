@@ -15,6 +15,8 @@ pub enum Command {
     FileSave,
     FileSaveAs,
     Exit,
+    Undo,
+    Redo,
     Cut,
     Copy,
     Paste,
@@ -31,6 +33,8 @@ impl Command {
             Command::FileSave => 102,
             Command::FileSaveAs => 103,
             Command::Exit => 104,
+            Command::Undo => 198,
+            Command::Redo => 199,
             Command::Cut => 200,
             Command::Copy => 201,
             Command::Paste => 202,
@@ -47,6 +51,8 @@ impl Command {
             102 => Some(Command::FileSave),
             103 => Some(Command::FileSaveAs),
             104 => Some(Command::Exit),
+            198 => Some(Command::Undo),
+            199 => Some(Command::Redo),
             200 => Some(Command::Cut),
             201 => Some(Command::Copy),
             202 => Some(Command::Paste),
@@ -64,6 +70,8 @@ impl Command {
         Command::FileSave,
         Command::FileSaveAs,
         Command::Exit,
+        Command::Undo,
+        Command::Redo,
         Command::Cut,
         Command::Copy,
         Command::Paste,
@@ -80,6 +88,8 @@ impl Command {
             // the difference - which is why they are written together.
             Command::FileSave => Some(('S', true, false)),
             Command::FileSaveAs => Some(('S', true, true)),
+            Command::Undo => Some(('Z', true, false)),
+            Command::Redo => Some(('Y', true, false)),
             Command::Cut => Some(('X', true, false)),
             Command::Copy => Some(('C', true, false)),
             Command::Paste => Some(('V', true, false)),
@@ -136,6 +146,18 @@ pub const MENU: &[Menu] = &[
     Menu {
         label: "&Edit",
         items: &[
+            MenuItem {
+                label: "&Undo",
+                command: Some(Command::Undo),
+            },
+            MenuItem {
+                label: "&Redo",
+                command: Some(Command::Redo),
+            },
+            MenuItem {
+                label: "",
+                command: None,
+            },
             MenuItem {
                 label: "Cu&t",
                 command: Some(Command::Cut),
@@ -264,6 +286,8 @@ mod tests {
         let intended: &[(Command, (char, bool, bool))] = &[
             (Command::FileSave, ('S', true, false)),
             (Command::FileSaveAs, ('S', true, true)),
+            (Command::Undo, ('Z', true, false)),
+            (Command::Redo, ('Y', true, false)),
             (Command::Cut, ('X', true, false)),
             (Command::Copy, ('C', true, false)),
             (Command::Paste, ('V', true, false)),
@@ -340,6 +364,8 @@ mod tests {
             (Command::FileSave, 102),
             (Command::FileSaveAs, 103),
             (Command::Exit, 104),
+            (Command::Undo, 198),
+            (Command::Redo, 199),
             (Command::Cut, 200),
             (Command::Copy, 201),
             (Command::Paste, 202),

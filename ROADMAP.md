@@ -9,7 +9,7 @@ Every phase follows the loop in [`AGENTS.md`](AGENTS.md): app layer decides (pur
 ## Phase 1 — Core Editing & Menu Polish
 
 - **Medium & Low bug sweep:** Close open Medium issues from the codebase audit — including `#6` (Cut repaint/title), `#7` (`File > New` resetting `file_layout`), `#8` (per-monitor DPI render target), `#9` (Paste Clean `U+2018`), `#10` (busy clipboard title on Copy/Cut), `#11` (file dialog initial directory / Open pre-fill), `#12` (`WM_COPYDATA` modal guard), and `#17` (duplicate `&` menu mnemonics + unit test) — plus Low housekeeping (`#15` `E_OUTOFMEMORY` constant, test path literals, duplicate Cargo features, draw deduplication; `#16` stale comments & unused `BundlePtr::with`).
-- **Undo / Redo (`Ctrl+Z`, `Ctrl+Y`):** Delta-based edit history in `src/app/` (coalescing consecutive typing, recording `(pos, removed, inserted)` rather than cloning the document).
+- [x] **Undo / Redo (`Ctrl+Z`, `Ctrl+Y`):** Delta-based edit history in `src/app/` (coalescing consecutive typing, recording `(pos, removed, inserted)` rather than cloning the document).
 - **Standard keyboard navigation:** `Page Up` / `Page Down`, `Ctrl+Home` / `Ctrl+End`, `Ctrl+Left` / `Ctrl+Right` (word jump, reusing `word_bounds`), `Ctrl+Backspace` / `Ctrl+Delete`.
 - **File & Edit basics:** `Ctrl+N` (New), `Ctrl+O` (Open), `Edit > Delete` (`Del`), and `WM_INITMENUPOPUP` to enable/disable menu items when inapplicable (Cut/Copy/Delete with no selection, Undo/Redo on empty stack, Paste with no clipboard text).
 - **Right-click context menu:** Native `TrackPopupMenu` (Undo, Cut, Copy, Paste, Paste Clean, Delete, Select All).
