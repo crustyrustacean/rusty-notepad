@@ -5,7 +5,10 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
-## [Unreleased]
+## [0.14.0] - 2026-12-24
+
+Undo, Redo and editing improvements: step through edits with Ctrl+Z and
+Ctrl+Y, and align indented text at four-column tab stops.
 
 ### Added
 
@@ -69,9 +72,9 @@ Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
 ### Manual testing
 
-- The maintainer verified Undo and Redo with the keyboard, menus and
-  emoji on the feature branch. The harness checks the menu and shortcut
-  table but posts commands rather than pressing keys or clicking rows.
+- The maintainer tested Undo and Redo with the keyboard, menus and
+  emoji, then verified tab-indented edits, selection restoration and
+  saving and reopening files on the combined build.
 - Still unverified: dragging beyond the window edge under mouse capture
   and text composition with an IME. Posted messages bypass real input.
 
