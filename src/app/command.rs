@@ -22,6 +22,7 @@ pub enum Command {
     Paste,
     PasteClean,
     SelectAll,
+    ViewLineNumbers,
     About,
 }
 
@@ -40,6 +41,7 @@ impl Command {
             Command::Paste => 202,
             Command::PasteClean => 204,
             Command::SelectAll => 205,
+            Command::ViewLineNumbers => 400,
             Command::About => 500,
         }
     }
@@ -58,6 +60,7 @@ impl Command {
             202 => Some(Command::Paste),
             204 => Some(Command::PasteClean),
             205 => Some(Command::SelectAll),
+            400 => Some(Command::ViewLineNumbers),
             500 => Some(Command::About),
             _ => None,
         }
@@ -77,6 +80,7 @@ impl Command {
         Command::Paste,
         Command::PasteClean,
         Command::SelectAll,
+        Command::ViewLineNumbers,
         Command::About,
     ];
 
@@ -190,7 +194,10 @@ pub const MENU: &[Menu] = &[
     },
     Menu {
         label: "&View",
-        items: &[],
+        items: &[MenuItem {
+            label: "&Line Numbers",
+            command: Some(Command::ViewLineNumbers),
+        }],
     },
     Menu {
         label: "&Help",
@@ -371,6 +378,7 @@ mod tests {
             (Command::Paste, 202),
             (Command::PasteClean, 204),
             (Command::SelectAll, 205),
+            (Command::ViewLineNumbers, 400),
             (Command::About, 500),
         ];
         for (command, id) in smoke_table {

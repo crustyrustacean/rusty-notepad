@@ -88,6 +88,8 @@ fn system_palette() -> crate::app::Theme {
         selection: rgba(COLOR_HIGHLIGHT),
         // The strip is chrome: the "button face" role in High Contrast.
         status: rgba(COLOR_BTNFACE),
+        // High Contrast keeps full text contrast in the gutter.
+        gutter_ink: rgba(COLOR_WINDOWTEXT),
     }
 }
 

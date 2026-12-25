@@ -113,6 +113,49 @@ pub fn scroll_by(s: &mut AppState, delta: f32) -> Effects {
     }
 }
 
+/// Logical line count in the document, always at least 1 (an empty
+/// document is line 1; a trailing `\n` starts a new empty line at the
+/// bottom where the caret can sit).
+pub fn line_count(document: &str) -> usize {
+    document.matches('\n').count() + 1
+}
+
+/// How many digit columns the line-number gutter reserves for a document
+/// with `lines` logical lines. Minimum 2 so single-digit files have
+/// breathing room and don't jump on line 10.
+pub fn gutter_digits(lines: usize) -> usize {
+    let mut digits = 1usize;
+    let mut n = lines;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits.max(2)
+}
+
+/// Maps DirectWrite's per-visual-line `(length, newline_length)` metrics
+/// to 1-based logical line numbers: `Some(n)` for the first visual row of
+/// logical line `n`, and `None` for soft-wrapped continuation rows.
+///
+/// Visual line 0 is always line 1. Any later visual line starts a new
+/// logical line if and only if the preceding visual line ended with a
+/// hard line break (`newline_length > 0`).
+pub fn visual_line_numbers(lines: &[(u32, u32)]) -> Vec<Option<usize>> {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut logical = 1usize;
+    let mut prev_had_newline = true;
+    for &(_len, newline_len) in lines {
+        if prev_had_newline {
+            out.push(Some(logical));
+            logical += 1;
+        } else {
+            out.push(None);
+        }
+        prev_had_newline = newline_len > 0;
+    }
+    out
+}
+
 pub fn handle_resize(s: &mut AppState, width: i32, height: i32) -> Effects {
     s.width = width;
     s.height = height;
@@ -491,5 +534,46 @@ mod tests {
         }
         s.dpi = None;
         assert_eq!(scale_text(&s), None, "unknown DPI is silent");
+    }
+
+    #[test]
+    fn line_count_starts_at_one_and_counts_trailing_newline() {
+        assert_eq!(line_count(""), 1);
+        assert_eq!(line_count("hello"), 1);
+        assert_eq!(line_count("a\nb"), 2);
+        assert_eq!(line_count("a\n"), 2);
+        assert_eq!(line_count("a\nb\nc"), 3);
+    }
+
+    #[test]
+    fn gutter_digits_minimum_two_and_grows_at_powers_of_ten() {
+        assert_eq!(gutter_digits(1), 2);
+        assert_eq!(gutter_digits(9), 2);
+        assert_eq!(gutter_digits(99), 2);
+        assert_eq!(gutter_digits(100), 3);
+        assert_eq!(gutter_digits(999), 3);
+        assert_eq!(gutter_digits(1000), 4);
+    }
+
+    #[test]
+    fn visual_line_numbers_leaves_wrapped_continuations_blank() {
+        // Empty document: one visual line, numbered 1.
+        assert_eq!(visual_line_numbers(&[(0, 0)]), vec![Some(1)]);
+        // Three hard lines, no wrap.
+        assert_eq!(
+            visual_line_numbers(&[(4, 1), (4, 1), (3, 0)]),
+            vec![Some(1), Some(2), Some(3)]
+        );
+        // Line 1 wraps across two visual rows; line 2 is single-row;
+        // line 3 wraps across three visual rows.
+        assert_eq!(
+            visual_line_numbers(&[(10, 0), (6, 1), (5, 1), (10, 0), (10, 0), (2, 0)]),
+            vec![Some(1), None, Some(2), Some(3), None, None]
+        );
+        // Trailing newline creates an empty final logical line.
+        assert_eq!(
+            visual_line_numbers(&[(3, 1), (0, 0)]),
+            vec![Some(1), Some(2)]
+        );
     }
 }

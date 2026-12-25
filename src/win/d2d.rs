@@ -32,16 +32,16 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget,
     ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS, DWRITE_TEXT_METRICS,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
-    IDWriteTextLayout,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -64,18 +64,21 @@ pub const FONT_SIZE: f32 = 16.0;
 pub const TAB_COLUMNS: u32 = 4;
 /// Left/top inset of the text layout within the client area, in DIPs.
 pub const MARGIN: f32 = 8.0;
+/// Horizontal padding inside the line-number gutter on each side of the digits, in DIPs.
+const GUTTER_PAD: f32 = 8.0;
 const CARET_WIDTH: f32 = 2.0;
 /// The status strip at the bottom of the window, in DIPs. The text area
 /// ends above it; `layout` subtracts it, and `WM_SIZE` must too.
 pub const STATUS_HEIGHT: f32 = 22.0;
 const STATUS_FONT_SIZE: f32 = 11.5;
-/// The palette as the renderer sees it: three float colours, converted
-/// once per frame from the app's `Theme` at this boundary.
+/// The palette as the renderer sees it: float colours, converted once
+/// per frame from the app's `Theme` at this boundary.
 struct Colors {
     paper: D2D1_COLOR_F,
     ink: D2D1_COLOR_F,
     selection: D2D1_COLOR_F,
     status: D2D1_COLOR_F,
+    gutter_ink: D2D1_COLOR_F,
 }
 
 impl From<crate::app::Theme> for Colors {
@@ -89,6 +92,7 @@ impl From<crate::app::Theme> for Colors {
             ink: f(t.ink),
             selection: f(t.selection),
             status: f(t.status),
+            gutter_ink: f(t.gutter_ink),
         }
     }
 }
@@ -97,8 +101,14 @@ pub struct D2dRenderer {
     factory: ID2D1Factory,
     dwrite: IDWriteFactory,
     text_format: IDWriteTextFormat,
+    /// Right-aligned, non-wrapping format for line numbers in the gutter.
+    gutter_format: IDWriteTextFormat,
     /// The status strip's format: smaller, no wrapping.
     status_format: IDWriteTextFormat,
+    /// Single-digit horizontal advance in DIPs, measured from the font.
+    digit_advance: f32,
+    /// Current gutter width in DIPs (0.0 when line numbers are hidden).
+    gutter_width: f32,
     target: Option<Target>,
     /// Layout from the last paint; hit-tests and caret placement use it.
     layout: Option<IDWriteTextLayout>,
@@ -138,6 +148,24 @@ impl D2dRenderer {
             )?
         };
         // SAFETY: as above.
+        let gutter_format = unsafe {
+            dwrite.CreateTextFormat(
+                &windows::core::HSTRING::from(FONT_FAMILY),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                FONT_SIZE,
+                &windows::core::HSTRING::from(""),
+            )?
+        };
+        // Gutter numbers are right-aligned and never wrap.
+        // SAFETY: COM methods on a live format.
+        unsafe {
+            gutter_format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            gutter_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
+        }
+        // SAFETY: as above.
         let status_format = unsafe {
             dwrite.CreateTextFormat(
                 &windows::core::HSTRING::from(FONT_FAMILY),
@@ -151,18 +179,19 @@ impl D2dRenderer {
         };
         // A status pane never wraps. SAFETY: COM method on a live format.
         unsafe { status_format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)? }
-        // A tab is TAB_COLUMNS of the font's own advance, measured from a
-        // ten-character run rather than guessed: stays right if the font
-        // or size changes. DirectWrite's default here is 64 DIPs.
+        // One column's advance, measured from a ten-character run rather
+        // than guessed: stays right if the font or size changes. Used for
+        // both TAB_COLUMNS and the line-number gutter width.
         // SAFETY: COM methods on a live factory and format; `probe` is a
         // valid UTF-16 slice and `text_format` was created above.
-        let tab_stop = unsafe {
+        let digit_advance = unsafe {
             let probe: Vec<u16> = "0123456789".encode_utf16().collect();
             let ten = dwrite.CreateTextLayout(&probe, &text_format, 3000.0, 300.0)?;
             let mut m = DWRITE_TEXT_METRICS::default();
             ten.GetMetrics(&mut m)?;
-            m.widthIncludingTrailingWhitespace / 10.0 * TAB_COLUMNS as f32
+            m.widthIncludingTrailingWhitespace / 10.0
         };
+        let tab_stop = digit_advance * TAB_COLUMNS as f32;
         // SAFETY: COM method on a live format.
         unsafe { text_format.SetIncrementalTabStop(tab_stop)? }
 
@@ -170,7 +199,10 @@ impl D2dRenderer {
             factory,
             dwrite,
             text_format,
+            gutter_format,
             status_format,
+            digit_advance,
+            gutter_width: 0.0,
             target: None,
             layout: None,
             layout_size: (0.0, 0.0),
@@ -246,7 +278,13 @@ impl D2dRenderer {
     /// Lays the text out for the current client size. Nothing is drawn; the
     /// app clamps and reveals against the fresh measurements in between, and
     /// `draw` then paints at whatever scroll offset it settled on.
-    pub fn layout(&mut self, hwnd: HWND, wide: &[u16], status: &[String]) -> Result<()> {
+    pub fn layout(
+        &mut self,
+        hwnd: HWND,
+        wide: &[u16],
+        status: &[String],
+        gutter_digits: Option<usize>,
+    ) -> Result<()> {
         let (dpi_x, dpi_y) = self.dpi(hwnd);
         let (cw, ch) = client_px(hwnd)?;
 
@@ -258,7 +296,10 @@ impl D2dRenderer {
         // Rebuilt every paint: correct and simple at notepad sizes.
         let width_dip = cw as f32 * 96.0 / dpi_x;
         let height_dip = ch as f32 * 96.0 / dpi_y;
-        let text_w = (width_dip - 2.0 * MARGIN).max(0.0);
+        self.gutter_width = gutter_digits.map_or(0.0, |d| {
+            (d as f32 * self.digit_advance + 2.0 * GUTTER_PAD).ceil()
+        });
+        let text_w = (width_dip - self.gutter_width - 2.0 * MARGIN).max(0.0);
         let text_h = (height_dip - 2.0 * MARGIN - STATUS_HEIGHT).max(0.0);
         // SAFETY: COM method on a live factory; `wide` is a valid slice of
         // UTF-16 (its length is what DWrite reads, no NUL needed) and
@@ -327,40 +368,24 @@ impl D2dRenderer {
         let caret_rect = caret.and_then(|pos| self.caret_rect(pos, scroll_y));
         let colors = Colors::from(theme);
         let pane_sizes = pane_sizes(&self.status_layouts)?;
+        let text_bottom = (frame_h - STATUS_HEIGHT).max(0.0);
+        let gutter = self.gutter_entries(scroll_y, text_bottom)?;
+        let text_x = self.text_origin_x();
 
         // From here to EndDraw nothing returns early. ([PAIN] #12.)
         // SAFETY: COM methods on a live target; every argument is owned or
         // lives for the call.
         unsafe {
-            target.rt.BeginDraw();
-            // SAFETY: COM methods on live brushes; the colour is a value.
-            target.ink.SetColor(&colors.ink);
-            target.highlight.SetColor(&colors.selection);
-            target.rt.Clear(Some(&colors.paper));
-
-            // Selection first, so the text is drawn on top of its highlight.
-            for rect in &rects {
-                target.rt.FillRectangle(rect, &target.highlight);
-            }
-
-            target.rt.DrawTextLayout(
-                Vector2 {
-                    x: MARGIN,
-                    y: MARGIN - scroll_y,
-                },
-                layout,
-                &target.ink,
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
-            );
-
-            // Shown only while the window has focus.
-            if let Some(rect) = &caret_rect {
-                target.rt.FillRectangle(rect, &target.ink);
-            }
-
-            draw_status(
+            paint_frame(
                 target,
+                layout,
                 &colors,
+                &rects,
+                caret_rect.as_ref(),
+                &gutter,
+                self.gutter_width,
+                text_x,
+                scroll_y,
                 &self.status_layouts,
                 &pane_sizes,
                 (frame_w, frame_h),
@@ -412,31 +437,21 @@ impl D2dRenderer {
         };
         let caret_rect = caret.and_then(|pos| self.caret_rect(pos, scroll_y));
         let pane_sizes = pane_sizes(&self.status_layouts)?;
+        let text_bottom = (frame_h - STATUS_HEIGHT).max(0.0);
+        let gutter = self.gutter_entries(scroll_y, text_bottom)?;
+        let text_x = self.text_origin_x();
         // SAFETY: as in `draw`.
         unsafe {
-            target.rt.BeginDraw();
-            // SAFETY: as above; the brushes are fresh after a recreate.
-            target.ink.SetColor(&colors.ink);
-            target.highlight.SetColor(&colors.selection);
-            target.rt.Clear(Some(&colors.paper));
-            for rect in &rects {
-                target.rt.FillRectangle(rect, &target.highlight);
-            }
-            target.rt.DrawTextLayout(
-                Vector2 {
-                    x: MARGIN,
-                    y: MARGIN - scroll_y,
-                },
-                layout,
-                &target.ink,
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
-            );
-            if let Some(rect) = &caret_rect {
-                target.rt.FillRectangle(rect, &target.ink);
-            }
-            draw_status(
+            paint_frame(
                 target,
+                layout,
                 &colors,
+                &rects,
+                caret_rect.as_ref(),
+                &gutter,
+                self.gutter_width,
+                text_x,
+                scroll_y,
                 &self.status_layouts,
                 &pane_sizes,
                 (frame_w, frame_h),
@@ -445,6 +460,64 @@ impl D2dRenderer {
         }
         // SAFETY: as in `draw`.
         unsafe { target.rt.EndDraw(None, None) }
+    }
+
+    /// Left origin of the document text layout in client DIPs.
+    fn text_origin_x(&self) -> f32 {
+        self.gutter_width + MARGIN
+    }
+
+    /// Visible line-number labels for the gutter, built before `BeginDraw`
+    /// so no fallible COM call runs inside the draw section.
+    fn gutter_entries(
+        &self,
+        scroll_y: f32,
+        view_bottom: f32,
+    ) -> Result<Vec<(f32, IDWriteTextLayout)>> {
+        if self.gutter_width <= 0.0 {
+            return Ok(Vec::new());
+        }
+        let Some(layout) = self.layout.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let mut needed = 0u32;
+        // Sizing call: E_NOT_SUFFICIENT_BUFFER writes the line count.
+        // SAFETY: out-pointer to an initialized local; `layout` is live.
+        let _ = unsafe { layout.GetLineMetrics(None, &mut needed) };
+        if needed == 0 {
+            return Ok(Vec::new());
+        }
+        let mut metrics = vec![DWRITE_LINE_METRICS::default(); needed as usize];
+        // SAFETY: `metrics` is sized to `needed`, as just reported.
+        unsafe { layout.GetLineMetrics(Some(&mut metrics), &mut needed) }?;
+        metrics.truncate(needed as usize);
+
+        let pairs: Vec<(u32, u32)> = metrics
+            .iter()
+            .map(|m| (m.length, m.newlineLength))
+            .collect();
+        let numbers = crate::app::visual_line_numbers(&pairs);
+        let label_w = (self.gutter_width - 2.0 * GUTTER_PAD).max(0.0);
+
+        let mut entries = Vec::new();
+        let mut y = MARGIN - scroll_y;
+        for (m, num) in metrics.iter().zip(numbers) {
+            let line_h = m.height;
+            if let Some(n) = num
+                && y + line_h >= 0.0
+                && y <= view_bottom
+            {
+                let wide: Vec<u16> = n.to_string().encode_utf16().collect();
+                // SAFETY: COM method on a live factory; `wide` is valid UTF-16.
+                let label = unsafe {
+                    self.dwrite
+                        .CreateTextLayout(&wide, &self.gutter_format, label_w, line_h)?
+                };
+                entries.push((y, label));
+            }
+            y += line_h;
+        }
+        Ok(entries)
     }
 
     /// Rectangles covering the selected text, in client-area DIPs. A
@@ -457,7 +530,7 @@ impl D2dRenderer {
         if len == 0 {
             return Vec::new();
         }
-        let (origin_x, origin_y) = (MARGIN, MARGIN - scroll_y);
+        let (origin_x, origin_y) = (self.text_origin_x(), MARGIN - scroll_y);
         let mut needed = 0u32;
         // Sizing call. With no buffer this always returns E_INSUFFICIENT_BUFFER
         // and writes the count needed, so the Result is not checked here.
@@ -539,7 +612,7 @@ impl D2dRenderer {
         let mut m = DWRITE_HIT_TEST_METRICS::default();
         // SAFETY: out-pointers to initialized locals; `layout` is live.
         unsafe { layout.HitTestTextPosition(utf16_pos, false, &mut x, &mut y, &mut m) }.ok()?;
-        Some((MARGIN + x, MARGIN + y - scroll_y, m.height))
+        Some((self.text_origin_x() + x, MARGIN + y - scroll_y, m.height))
     }
 
     /// Height of one line of text in DIPs (0 when there is no layout).
@@ -569,7 +642,7 @@ impl D2dRenderer {
         // SAFETY: out-pointers to initialized locals; `layout` is live.
         unsafe {
             layout.HitTestPoint(
-                x - MARGIN,
+                x - self.text_origin_x(),
                 y - MARGIN + scroll_y,
                 &mut trailing,
                 &mut inside,
@@ -639,6 +712,107 @@ fn pane_sizes(panes: &[IDWriteTextLayout]) -> Result<Vec<(f32, f32)>> {
             Ok((m.widthIncludingTrailingWhitespace, m.height))
         })
         .collect()
+}
+
+/// Draws one frame inside `BeginDraw..EndDraw` without any fallible calls.
+///
+/// SAFETY: `target`, `layout`, `gutter`, and `status_layouts` are live COM
+/// objects for this thread. Caller validates the rect and calls `EndDraw`.
+#[allow(clippy::too_many_arguments)]
+unsafe fn paint_frame(
+    target: &Target,
+    layout: &IDWriteTextLayout,
+    colors: &Colors,
+    rects: &[D2D_RECT_F],
+    caret_rect: Option<&D2D_RECT_F>,
+    gutter: &[(f32, IDWriteTextLayout)],
+    gutter_width: f32,
+    text_x: f32,
+    scroll_y: f32,
+    status_layouts: &[IDWriteTextLayout],
+    pane_sizes: &[(f32, f32)],
+    frame: (f32, f32),
+) {
+    let (frame_w, frame_h) = frame;
+    let text_bottom = (frame_h - STATUS_HEIGHT).max(0.0);
+    // SAFETY: COM methods on live target and brushes; all arguments are owned
+    // or live for the call.
+    unsafe {
+        target.rt.BeginDraw();
+        target.rt.Clear(Some(&colors.paper));
+
+        // Clip text and gutter above the status strip so scrolled content
+        // never bleeds over the status bar.
+        target.rt.PushAxisAlignedClip(
+            &D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: frame_w,
+                bottom: text_bottom,
+            },
+            D2D1_ANTIALIAS_MODE_ALIASED,
+        );
+
+        // Selection first, so the text is drawn on top of its highlight.
+        target.highlight.SetColor(&colors.selection);
+        for rect in rects {
+            target.rt.FillRectangle(rect, &target.highlight);
+        }
+
+        target.ink.SetColor(&colors.ink);
+        target.rt.DrawTextLayout(
+            Vector2 {
+                x: text_x,
+                y: MARGIN - scroll_y,
+            },
+            layout,
+            &target.ink,
+            D2D1_DRAW_TEXT_OPTIONS_NONE,
+        );
+
+        // Shown only while the window has focus.
+        if let Some(rect) = caret_rect {
+            target.rt.FillRectangle(rect, &target.ink);
+        }
+
+        // Line-number gutter on the left, when enabled.
+        if gutter_width > 0.0 {
+            target.highlight.SetColor(&colors.status);
+            target.rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: 0.0,
+                    top: 0.0,
+                    right: gutter_width,
+                    bottom: text_bottom,
+                },
+                &target.highlight,
+            );
+            target.ink.SetColor(&colors.gutter_ink);
+            for (y, label) in gutter {
+                target.rt.DrawTextLayout(
+                    Vector2 {
+                        x: GUTTER_PAD,
+                        y: *y,
+                    },
+                    label,
+                    &target.ink,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+            }
+            target.ink.SetColor(&colors.ink);
+            target.highlight.SetColor(&colors.selection);
+        }
+
+        target.rt.PopAxisAlignedClip();
+
+        draw_status(
+            target,
+            colors,
+            status_layouts,
+            pane_sizes,
+            (frame_w, frame_h),
+        );
+    }
 }
 
 /// The status strip: its background, a one-DIP rule on top, and the panes
@@ -801,6 +975,79 @@ mod tests {
         assert!(
             rects[1].top > rects[0].top,
             "second rect is on the next line: {rects:?}"
+        );
+    }
+
+    /// With a non-zero gutter, caret geometry, selection rectangles, and
+    /// hit-testing all shift right by `gutter_width` and round-trip cleanly.
+    #[test]
+    fn gutter_shifts_caret_selection_and_hit_test() {
+        let mut r = D2dRenderer::new().expect("D2D and DWrite factories");
+        let wide: Vec<u16> = "abcdef".encode_utf16().collect();
+        // SAFETY: COM method on a live factory; `wide` is valid UTF-16.
+        r.layout = Some(
+            unsafe {
+                r.dwrite
+                    .CreateTextLayout(&wide, &r.text_format, 300.0, 300.0)
+            }
+            .expect("text layout"),
+        );
+
+        let (x_no_gutter, y, h) = r.caret_geometry(2, 0.0).expect("caret at index 2");
+        r.gutter_width = 40.0;
+        let (x_with_gutter, _, _) = r.caret_geometry(2, 0.0).expect("caret with gutter");
+        assert!(
+            ((x_with_gutter - x_no_gutter) - 40.0).abs() < 0.01,
+            "caret shifted by {}, want 40.0",
+            x_with_gutter - x_no_gutter
+        );
+
+        let rects = r.selection_rects(0, 3, 0.0);
+        assert_eq!(rects.len(), 1);
+        assert!(
+            (rects[0].left - (40.0 + MARGIN)).abs() < 0.01,
+            "selection left at {}, want {}",
+            rects[0].left,
+            40.0 + MARGIN
+        );
+
+        let hit = r.hit_test(x_with_gutter + 1.0, y + h / 2.0, 0.0);
+        assert_eq!(
+            hit,
+            Some(2),
+            "clicking at shifted caret x must hit char 2, not a gutter-skewed index"
+        );
+    }
+
+    /// Wrapped continuation rows get no gutter entry: a 2-logical-line
+    /// document whose first line wraps produces exactly 2 gutter labels,
+    /// with the second label positioned below the wrapped rows.
+    #[test]
+    fn gutter_entries_skips_wrapped_continuations() {
+        let mut r = D2dRenderer::new().expect("D2D and DWrite factories");
+        r.gutter_width = 36.0;
+        let wide: Vec<u16> = "the quick brown fox jumps\nsecond".encode_utf16().collect();
+        // Narrow enough (18 columns) that the first line wraps onto 2 visual rows.
+        // SAFETY: COM method on a live factory; `wide` is valid UTF-16.
+        r.layout = Some(
+            unsafe {
+                r.dwrite
+                    .CreateTextLayout(&wide, &r.text_format, 18.0 * r.digit_advance, 300.0)
+            }
+            .expect("text layout"),
+        );
+
+        let entries = r.gutter_entries(0.0, 300.0).expect("gutter entries");
+        assert_eq!(
+            entries.len(),
+            2,
+            "2 logical lines (even with wrap) produce 2 gutter labels"
+        );
+        let line_h = r.line_height();
+        let gap = entries[1].0 - entries[0].0;
+        assert!(
+            gap > line_h * 1.5,
+            "line 2 label should be below both wrapped rows of line 1: gap={gap:.2}, line_h={line_h:.2}"
         );
     }
 }

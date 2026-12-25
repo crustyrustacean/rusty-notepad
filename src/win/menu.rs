@@ -16,8 +16,9 @@
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    ACCEL, AppendMenuW, CreateAcceleratorTableW, CreateMenu, DestroyAcceleratorTable, DestroyMenu,
-    FCONTROL, FSHIFT, FVIRTKEY, HACCEL, HMENU, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, SetMenu,
+    ACCEL, AppendMenuW, CheckMenuItem, CreateAcceleratorTableW, CreateMenu,
+    DestroyAcceleratorTable, DestroyMenu, FCONTROL, FSHIFT, FVIRTKEY, GetMenu, HACCEL, HMENU,
+    MF_BYCOMMAND, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SetMenu,
     TranslateAcceleratorW,
 };
 use windows::core::{HSTRING, Result, w};
@@ -144,6 +145,20 @@ impl Menu {
     /// The table for `TranslateAcceleratorW` in the message pump.
     pub fn accel(&self) -> HACCEL {
         self.accel.0
+    }
+}
+
+/// Sets or clears the checkmark on a toggleable menu item.
+pub fn set_checked(hwnd: HWND, command: app::Command, checked: bool) {
+    // SAFETY: plain Win32 query on a valid window.
+    let bar = unsafe { GetMenu(hwnd) };
+    if bar.is_invalid() {
+        return;
+    }
+    let flags = MF_BYCOMMAND | if checked { MF_CHECKED } else { MF_UNCHECKED };
+    // SAFETY: `bar` is a live HMENU attached to `hwnd`.
+    unsafe {
+        let _ = CheckMenuItem(bar, command.id(), flags.0);
     }
 }
 

@@ -41,8 +41,8 @@ pub use theme::{
     wants_dark_chrome,
 };
 pub use view::{
-    clamp_scroll, handle_resize, line_col, reveal, scroll_by, status_text, sync_caret,
-    vertical_moved,
+    clamp_scroll, gutter_digits, handle_resize, line_col, line_count, reveal, scroll_by,
+    status_text, sync_caret, vertical_moved, visual_line_numbers,
 };
 
 /// The app's name, from `Cargo.toml` at compile time. One spelling for
@@ -79,7 +79,7 @@ pub const FILE_FILTERS: &[FileFilter] = &[
 /// What a bare name gets on Save ("notes" -> "notes.txt"), and what the
 /// dialog appends when the user omits it. No dot.
 pub const DEFAULT_EXT: &str = "txt";
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct AppState {
     pub document: String,
     history: history::History,
@@ -105,6 +105,9 @@ pub struct AppState {
     /// The palette the window paints with. Decided by `theme_for` from
     /// what the floor probed; a pure function of the settings.
     pub theme: Theme,
+    /// Whether the left-hand line-number gutter is shown (View > Line Numbers).
+    /// A view preference, so it survives File > New and File > Open.
+    pub show_line_numbers: bool,
     /// A pointer drag is in progress: a press started a selection and
     /// moves extend it until an Up or a lost capture ends it.
     pub dragging: bool,
@@ -113,6 +116,33 @@ pub struct AppState {
     /// so the answer is matched against the app's own memory and a
     /// second request arriving while the box is up can be refused.
     pub pending: Option<Pending>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            document: String::new(),
+            history: history::History::default(),
+            file_name: None,
+            dirty: false,
+            width: 0,
+            height: 0,
+            caret: 0,
+            anchor: 0,
+            goal_x: None,
+            scroll_y: 0.0,
+            view_height: 0.0,
+            view_width: 0.0,
+            content_height: 0.0,
+            padding: 0.0,
+            dpi: None,
+            caret_at_last_paint: None,
+            theme: Theme::default(),
+            show_line_numbers: true,
+            dragging: false,
+            pending: None,
+        }
+    }
 }
 
 impl AppState {
@@ -380,6 +410,13 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
             s.move_caret(char_count(&s.document), true);
             s.goal_x = None;
             Effects::one(Effect::CaretMoved)
+        }
+        Command::ViewLineNumbers => {
+            s.show_line_numbers = !s.show_line_numbers;
+            // Toggling the gutter changes the text wrap width, which can
+            // move the caret's visual line: re-reveal on the next paint.
+            s.forget_caret();
+            Effects::one(Effect::Changed)
         }
     }
 }
@@ -1093,5 +1130,29 @@ mod history_tests {
             assert!(shortcut(&mut s, 'Z').is_empty());
             assert!(shortcut(&mut s, 'Y').is_empty());
         }
+    }
+
+    #[test]
+    fn view_line_numbers_defaults_on_toggles_and_survives_new_and_open() {
+        let mut s = AppState::default();
+        assert!(s.show_line_numbers, "line numbers start enabled");
+
+        assert_eq!(
+            handle_command(&mut s, Command::ViewLineNumbers),
+            Effects::one(Effect::Changed)
+        );
+        assert!(!s.show_line_numbers);
+
+        // View preference survives File > New and File > Open.
+        s.reset();
+        assert!(!s.show_line_numbers);
+        handle_open_done(&mut s, "hello\nworld".into(), "a.txt".into());
+        assert!(!s.show_line_numbers);
+
+        assert_eq!(
+            handle_command(&mut s, Command::ViewLineNumbers),
+            Effects::one(Effect::Changed)
+        );
+        assert!(s.show_line_numbers);
     }
 }

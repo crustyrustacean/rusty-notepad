@@ -42,8 +42,12 @@ pub struct Theme {
     /// The band behind a selection. The text stays `ink` on top of it.
     pub selection: Rgba,
     /// The status strip at the bottom: chrome, a shade off the paper so
-    /// the text area reads as the page.
+    /// the text area reads as the page. The line-number gutter shares it.
     pub status: Rgba,
+    /// Line numbers in the left gutter: muted against `status` in Light
+    /// and Dark, full ink in High Contrast so accessibility contrast is
+    /// never reduced.
+    pub gutter_ink: Rgba,
 }
 
 /// The default is the light palette - an explicit decision, not a
@@ -61,6 +65,7 @@ pub const LIGHT: Theme = Theme {
     ink: Rgba(0, 0, 0, 255),
     selection: Rgba(153, 194, 237, 255),
     status: Rgba(240, 240, 240, 255),
+    gutter_ink: Rgba(110, 110, 110, 255),
 };
 
 /// The dark palette, for the user's `AppsUseLightTheme = 0`.
@@ -69,6 +74,7 @@ pub const DARK: Theme = Theme {
     ink: Rgba(240, 240, 240, 255),
     selection: Rgba(38, 79, 120, 255),
     status: Rgba(24, 24, 24, 255),
+    gutter_ink: Rgba(140, 140, 140, 255),
 };
 
 /// The High Contrast palette of LAST RESORT: what to use when High
@@ -79,6 +85,7 @@ pub const HIGH_CONTRAST: Theme = Theme {
     ink: Rgba(255, 255, 255, 255),
     selection: Rgba(0, 0, 255, 255),
     status: Rgba(0, 0, 0, 255),
+    gutter_ink: Rgba(255, 255, 255, 255),
 };
 
 /// What the floor learned from the user's settings. Plain data: `app`
@@ -198,6 +205,11 @@ mod tests {
         for t in [LIGHT, DARK, HIGH_CONTRAST] {
             let (i, p) = (luma(t.ink), luma(t.paper));
             assert!((i - p).abs() > 0.6, "{t:?}: ink {i:.2} vs paper {p:.2}");
+            let (g, s) = (luma(t.gutter_ink), luma(t.status));
+            assert!(
+                (g - s).abs() > 0.4,
+                "{t:?}: gutter_ink {g:.2} vs status {s:.2}"
+            );
         }
     }
 

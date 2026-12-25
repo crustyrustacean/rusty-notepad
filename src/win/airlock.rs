@@ -23,9 +23,9 @@ use windows::Win32::{
         CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, KillTimer,
         PostQuitMessage, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
         WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED,
-        WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-        WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE,
-        WM_TIMER,
+        WM_INITMENUPOPUP, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS,
+        WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
     },
 };
 use windows::core::{HSTRING, Result};
@@ -207,6 +207,13 @@ fn wndproc_inner(
     }
 
     match msg {
+        WM_INITMENUPOPUP => {
+            if let Some(checked) = b.read(|s| s.show_line_numbers) {
+                super::menu::set_checked(hwnd, Command::ViewLineNumbers, checked);
+            }
+            Ok(LRESULT(0))
+        }
+
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as u32;
             if let Some(command) = Command::from_id(id) {
@@ -481,7 +488,11 @@ fn wndproc_inner(
                 b.state.padding = d2d::MARGIN;
                 let wide = b.state.document_utf16();
                 let status = app::status_text(&b.state);
-                b.renderer.layout(hwnd, &wide, &status)?;
+                let gutter_digits = b
+                    .state
+                    .show_line_numbers
+                    .then(|| app::gutter_digits(app::line_count(&b.state.document)));
+                b.renderer.layout(hwnd, &wide, &status, gutter_digits)?;
                 // The view, from the layout: client less margins and strip.
                 // (WM_PAINT can precede WM_SIZE, so this is where the
                 // app first learns the view - and it is always current.)

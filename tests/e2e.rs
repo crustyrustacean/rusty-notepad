@@ -5,7 +5,7 @@
 //!
 //! `#[ignore]`d by default - it needs a visible, UNLOCKED desktop (a
 //! locked one composites nothing; every pixel check reads black). The
-//! gate runs it: `cargo test --test e2e -- --ignored`. Eighteen scenarios.
+//! gate runs it: `cargo test --test e2e -- --ignored`. Nineteen scenarios.
 //! Update this count when adding or removing a scenario. Each `#[test]`
 //! is one scenario; each scenario is a sequence of
 //! `check!`s, and every wait names what it is waiting for.
@@ -232,14 +232,15 @@ fn harness_capture_is_the_client_area() {
             app.palette()?.is_some(),
             "got {paper:?}, which is neither LIGHT's nor DARK's paper"
         );
-        // Type, and find the ink: it must be near the top-left margin and
-        // nowhere else in the top half.
+        // Type, and find the ink: it must be in the document area (past
+        // the gutter) in the top half.
         app.type_text("Hg");
         wait_for("the text to be painted", secs(5), || {
             let b = win::capture(app.hwnd).ok()?;
+            let left = App::text_left(&b, paper);
             b.ink_bbox(
                 RECT {
-                    left: 0,
+                    left,
                     top: 0,
                     right: b.w,
                     bottom: b.h / 2,
@@ -332,9 +333,10 @@ fn save_and_open() {
             let cr = app.client_rect();
             let bmp = win::capture(app.hwnd).ok()?;
             let paper = bmp.rgb(bmp.w / 2, bmp.h / 2);
+            let left = App::text_left(&bmp, paper);
             let n = bmp.count_ink(
                 RECT {
-                    left: 0,
+                    left,
                     top: 0,
                     right: bmp.w,
                     bottom: cr.bottom / 2,
@@ -629,10 +631,11 @@ fn tab_advances_four_columns() {
         let x_at = wait_for("the tabbed line to be painted", secs(5), || {
             let b = win::capture(app.hwnd).ok()?;
             let paper = b.rgb(b.w / 2, b.h / 2);
-            // Ink anywhere in the top half, right of the margin.
+            let left = App::text_left(&b, paper).max(1);
+            // Ink anywhere in the top half, right of the gutter.
             let r = b.ink_bbox(
                 RECT {
-                    left: 1,
+                    left,
                     top: 0,
                     right: b.w,
                     bottom: b.h / 2,
@@ -1113,6 +1116,118 @@ fn undo_redo_restores_selection_and_saved_title() {
         );
         app.command(redo);
         check!("Redo restores the replacement", app.copy_all()? == "new");
+        app.discard_and_close()?;
+        Ok(())
+    });
+}
+
+/// Line numbers appear in a left-hand gutter by default, can be toggled
+/// off and back on via View > Line Numbers, and clicking into the text
+/// area while the gutter is visible still places the caret inside the
+/// text (hit-testing accounts for the gutter offset).
+#[test]
+#[ignore]
+fn line_numbers_gutter() {
+    support::run("line numbers gutter", || {
+        let mut app = App::launch(&[])?;
+        let menus = win::menu_rows(app.hwnd)?;
+        let toggle = menus
+            .iter()
+            .find(|m| m.label == "View")
+            .and_then(|m| m.rows.iter().find(|row| row.text == "Line Numbers"))
+            .map(|row| row.id);
+        let Some(toggle_id) = toggle else {
+            return support::fail("expected View > Line Numbers menu item");
+        };
+
+        // By default, the gutter is visible on the left: at mid-height
+        // (well below line 1, above the status bar), pixel (2, h/2) is
+        // the gutter chrome (`theme.status`), NOT `theme.paper`.
+        let palette = app
+            .palette()?
+            .ok_or_else(|| support::Failure("window paper is not a known palette".into()))?;
+        let paper = (palette.paper.0, palette.paper.1, palette.paper.2);
+        let status = (palette.status.0, palette.status.1, palette.status.2);
+
+        let bmp = win::capture(app.hwnd)?;
+        let mid_y = bmp.h / 2;
+        check!(
+            "gutter background is painted on the left by default",
+            bmp.rgb(2, mid_y) == status,
+            "at (2, {mid_y}) got {:?}, expected gutter chrome {:?}",
+            bmp.rgb(2, mid_y),
+            status
+        );
+
+        // And line 1's number has ink in the top of the gutter even on an
+        // empty Untitled document.
+        let gutter_right = (0..bmp.w)
+            .find(|&x| bmp.rgb(x, mid_y) == paper)
+            .unwrap_or(0);
+        check!(
+            "the gutter has a positive width before the paper begins",
+            gutter_right > 10,
+            "paper started at x={gutter_right}"
+        );
+        let gutter_ink = bmp.count_ink(
+            RECT {
+                left: 0,
+                top: 0,
+                right: gutter_right.saturating_sub(2),
+                bottom: bmp.h / 4,
+            },
+            status,
+        );
+        check!(
+            "line 1 is drawn in the gutter on a fresh document",
+            gutter_ink > 0,
+            "found {gutter_ink} ink pixels in gutter 0..{gutter_right}"
+        );
+
+        // Click into the text area while the gutter is visible: typing
+        // afterwards lands inside the line, proving hit_test accounts for
+        // the gutter offset.
+        let line = "abcdefghij0123456789ABCDEFGHIJ";
+        app.type_text(line);
+        let text_bbox = wait_for("text painted to the right of the gutter", secs(5), || {
+            let b = win::capture(app.hwnd).ok()?;
+            let r = b.ink_bbox(
+                RECT {
+                    left: gutter_right + 1,
+                    top: 0,
+                    right: b.w,
+                    bottom: b.h / 2,
+                },
+                paper,
+            )?;
+            (r.right - r.left > 100).then_some(r)
+        })?;
+        let cx = (text_bbox.left + text_bbox.right) / 2;
+        let cy = (text_bbox.top + text_bbox.bottom) / 2;
+        win::click(app.hwnd, cx, cy);
+        app.type_text("|");
+        let doc = app.copy_all()?;
+        let at = doc.find('|').unwrap_or(usize::MAX);
+        check!(
+            "clicking with the gutter visible places the caret inside the line",
+            at > 2 && at + 2 < doc.len(),
+            "{doc:?}"
+        );
+
+        // Toggle View > Line Numbers OFF: the left edge reverts to paper.
+        app.command(toggle_id);
+        wait_for("gutter to disappear when toggled off", secs(5), || {
+            let b = win::capture(app.hwnd).ok()?;
+            (b.rgb(2, b.h / 2) == paper).then_some(())
+        })?;
+
+        // Toggle View > Line Numbers back ON: the gutter returns.
+        app.command(toggle_id);
+        wait_for("gutter to return when toggled on", secs(5), || {
+            let b = win::capture(app.hwnd).ok()?;
+            (b.rgb(2, b.h / 2) == status).then_some(())
+        })?;
+
         app.discard_and_close()?;
         Ok(())
     });
