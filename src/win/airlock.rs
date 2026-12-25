@@ -38,7 +38,8 @@ pub struct WindowBundle {
     pub state: AppState,
     /// How the file on disk was laid out (line endings, BOM), remembered
     /// from the read so saving puts it back. A fact about bytes, so the
-    /// app never sees it. Set in open_path and nowhere else ([PAIN] #40).
+    /// app never sees it. Set in `open_path` and reset to `Layout::NEW` in
+    /// `reset_document` ([PAIN] #40).
     pub file_layout: super::file::Layout,
     /// The high half of a UTF-16 surrogate pair, held between one WM_CHAR
     /// and the next until the low half arrives ([`decode_char`]). A fact
@@ -53,10 +54,12 @@ pub struct WindowBundle {
 
 impl WindowBundle {
     /// A new, empty document: the app's `reset()` (document, caret,
-    /// view) and the floor's parked surrogate half, which belonged to
+    /// view), the floor's remembered file layout back to `Layout::NEW`
+    /// ([PAIN] #40), and the parked surrogate half, which belonged to
     /// the document that is gone. "D83D, New, a" types "a", not U+FFFD.
     pub(super) fn reset_document(&mut self) {
         self.state.reset();
+        self.file_layout = super::file::Layout::NEW;
         self.pending_surrogate = None;
     }
 
@@ -1116,6 +1119,19 @@ mod tests {
         assert_eq!(b.state.document, "");
         // And the very next unit is judged on its own.
         assert_eq!(decode_char(0x0061, &mut b.pending_surrogate), Some('a'));
+    }
+
+    /// [PAIN] #40: File > New must not inherit the previous file's BOM
+    /// or line endings; a new document always starts with `Layout::NEW`.
+    #[test]
+    fn a_new_document_resets_file_layout() {
+        let mut b = WindowBundle::for_test();
+        b.file_layout = crate::win::file::Layout {
+            line_endings: crate::win::file::LineEndings::Lf,
+            bom: true,
+        };
+        b.reset_document();
+        assert_eq!(b.file_layout, crate::win::file::Layout::NEW);
     }
 
     #[test]

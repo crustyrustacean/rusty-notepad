@@ -15,6 +15,13 @@ Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
   automatically at 100/1000+ lines, clips above the status bar, and
   follows Light, Dark, and High Contrast themes.
 
+### Fixed
+
+- **`File > New` resets file layout** (#7). `WindowBundle::reset_document`
+  now resets `file_layout` back to `Layout::NEW` (CRLF, no BOM) so a new
+  document created after opening a UTF-8 BOM or LF file does not inherit
+  the previous file's BOM or line endings when saved.
+
 ## [0.14.0] - 2026-12-24
 
 Undo, Redo and editing improvements: step through edits with Ctrl+Z and

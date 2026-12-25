@@ -5,7 +5,7 @@
 //!
 //! `#[ignore]`d by default - it needs a visible, UNLOCKED desktop (a
 //! locked one composites nothing; every pixel check reads black). The
-//! gate runs it: `cargo test --test e2e -- --ignored`. Nineteen scenarios.
+//! gate runs it: `cargo test --test e2e -- --ignored`. Twenty scenarios.
 //! Update this count when adding or removing a scenario. Each `#[test]`
 //! is one scenario; each scenario is a sequence of
 //! `check!`s, and every wait names what it is waiting for.
@@ -1247,6 +1247,58 @@ fn line_numbers_gutter() {
             "120-line gutter ended at x={wide_gutter}, 1-line gutter ended at x={gutter_right}"
         );
         long_app.close()?;
+        Ok(())
+    });
+}
+
+/// File > New must reset the remembered file layout (BOM and line endings)
+/// back to `Layout::NEW` (CRLF, no BOM), rather than leaking the previous
+/// file's encoding onto a newly created document.
+#[test]
+#[ignore]
+fn file_new_resets_file_layout() {
+    support::run("file new resets file layout", || {
+        let scratch = support::Scratch::new("new-layout")?;
+        let bom_lf = scratch.path("bom-lf.txt");
+        let fresh = scratch.path("fresh.txt");
+        let fresh_name = fresh
+            .to_str()
+            .ok_or_else(|| support::Failure("temp path is not UTF-8".into()))?;
+
+        // Open a file that carries both a UTF-8 BOM and LF line endings.
+        std::fs::write(&bom_lf, b"\xEF\xBB\xBFalpha\nbeta")?;
+        let mut app = App::launch(&[bom_lf.as_os_str()])?;
+        check!(
+            "the BOM/LF file opened cleanly",
+            app.title() == format!("bom-lf.txt {DASH} Rusty NotePad"),
+            "got {:?}",
+            app.title()
+        );
+
+        // File > New starts a fresh document, which must not inherit BOM/LF.
+        app.command(Command::FileNew.id());
+        wait_for("File > New to reset the title to Untitled", secs(5), || {
+            (app.title() == format!("Untitled {DASH} Rusty NotePad")).then_some(())
+        })?;
+
+        app.type_text("one\ntwo");
+        app.wait_dirty()?;
+
+        app.command(Command::FileSave.id());
+        let (dialog, edit) = app.expect_file_dialog("the Save As dialog after File > New")?;
+        win::file_dialog_answer(dialog, edit, fresh_name)?;
+        let bytes = wait_for("the new file to be written", secs(5), || {
+            std::fs::read(&fresh).ok()
+        })?;
+        app.wait_clean()?;
+        check!(
+            "the new file is saved as CRLF with no BOM (Layout::NEW)",
+            bytes == b"one\r\ntwo",
+            "got {:?}",
+            bytes
+        );
+
+        app.close()?;
         Ok(())
     });
 }
