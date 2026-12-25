@@ -1229,6 +1229,24 @@ fn line_numbers_gutter() {
         })?;
 
         app.discard_and_close()?;
+
+        // Opening a 120-line file widens the gutter from 2 digits to 3.
+        let scratch = support::Scratch::new("line-numbers")?;
+        let path = scratch.path("hundred-plus.txt");
+        let body: String = (1..=120).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(&path, &body)?;
+        let mut long_app = App::launch(&[path.as_os_str()])?;
+        let wide_gutter = wait_for("gutter to widen for 3-digit line numbers", secs(5), || {
+            let b = win::capture(long_app.hwnd).ok()?;
+            let right = App::text_left(&b, paper);
+            (right > gutter_right).then_some(right)
+        })?;
+        check!(
+            "a 120-line file widens the gutter beyond the 2-digit width",
+            wide_gutter > gutter_right,
+            "120-line gutter ended at x={wide_gutter}, 1-line gutter ended at x={gutter_right}"
+        );
+        long_app.close()?;
         Ok(())
     });
 }

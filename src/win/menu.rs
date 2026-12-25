@@ -12,6 +12,7 @@
 //   Menu::build  - the bar and the table, from app::MENU; fails whole
 //   Menu::attach - set the bar on the window (does NOT transfer ownership)
 //   Menu::accel  - the table, for the pump's TranslateAcceleratorW
+//   set_checked  - sync a toggleable menu item's checkmark with state
 //   translate    - one message through the table; true if it was a shortcut
 
 use windows::Win32::Foundation::HWND;

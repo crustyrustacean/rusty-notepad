@@ -184,6 +184,9 @@ pub fn run(window_title: &str, config: app::Config) -> Result<()> {
     // (A `?` failure between build and attach now frees both handles.)
     let menu = menu::Menu::build()?;
     menu.attach(hwnd)?;
+    if let Some(checked) = airlock::bundle(hwnd).read(|s| s.show_line_numbers) {
+        menu::set_checked(hwnd, app::Command::ViewLineNumbers, checked);
+    }
     // The palette is the app's decision from what the floor probed; the
     // title bar follows the PALETTE before the window is shown, so the
     // chrome never flashes light. [PAIN] #38: send both values.

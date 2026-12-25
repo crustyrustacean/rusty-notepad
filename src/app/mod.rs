@@ -1022,6 +1022,30 @@ otes	odo.txt"
         s.file_name = Some(r"C:\notes\old.txt".into());
         assert_eq!(s.save_as_suggestion(), Some(r"C:\notes\old.txt".to_owned()));
     }
+
+    #[test]
+    fn view_line_numbers_defaults_on_toggles_and_survives_new_and_open() {
+        let mut s = AppState::default();
+        assert!(s.show_line_numbers, "line numbers start enabled");
+
+        assert_eq!(
+            handle_command(&mut s, Command::ViewLineNumbers),
+            Effects::one(Effect::Changed)
+        );
+        assert!(!s.show_line_numbers);
+
+        // View preference survives File > New and File > Open.
+        s.reset();
+        assert!(!s.show_line_numbers);
+        handle_open_done(&mut s, "hello\nworld".into(), "a.txt".into());
+        assert!(!s.show_line_numbers);
+
+        assert_eq!(
+            handle_command(&mut s, Command::ViewLineNumbers),
+            Effects::one(Effect::Changed)
+        );
+        assert!(s.show_line_numbers);
+    }
 }
 
 #[cfg(test)]
@@ -1130,29 +1154,5 @@ mod history_tests {
             assert!(shortcut(&mut s, 'Z').is_empty());
             assert!(shortcut(&mut s, 'Y').is_empty());
         }
-    }
-
-    #[test]
-    fn view_line_numbers_defaults_on_toggles_and_survives_new_and_open() {
-        let mut s = AppState::default();
-        assert!(s.show_line_numbers, "line numbers start enabled");
-
-        assert_eq!(
-            handle_command(&mut s, Command::ViewLineNumbers),
-            Effects::one(Effect::Changed)
-        );
-        assert!(!s.show_line_numbers);
-
-        // View preference survives File > New and File > Open.
-        s.reset();
-        assert!(!s.show_line_numbers);
-        handle_open_done(&mut s, "hello\nworld".into(), "a.txt".into());
-        assert!(!s.show_line_numbers);
-
-        assert_eq!(
-            handle_command(&mut s, Command::ViewLineNumbers),
-            Effects::one(Effect::Changed)
-        );
-        assert!(s.show_line_numbers);
     }
 }

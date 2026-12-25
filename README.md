@@ -23,9 +23,11 @@ Win32 API underneath, and nothing else.
 - **Look** — light, dark and High Contrast palettes that follow the
   system setting live. Per-monitor DPI awareness. Direct2D +
   DirectWrite rendering.
-- **Shell** — status bar (line, column, size, scale); scroll by wheel;
-  single instance — a second launch hands its file to the first; appears
-  under "Open with" for `.txt` when installed.
+- **Shell** — status bar (line, column, size, scale); line-number
+  gutter on the left (`View > Line Numbers`, on by default, widens
+  automatically past 99 lines); scroll by wheel; single instance — a
+  second launch hands its file to the first; appears under "Open with"
+  for `.txt` when installed.
 - **Tabs** — a real tab character aligns text to the next four-column stop.
 - **Undo and Redo** — Ctrl+Z and Ctrl+Y, also at the top of Edit.
   Consecutive typing is one step. Moving the caret, starting a new line

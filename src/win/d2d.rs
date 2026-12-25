@@ -348,6 +348,30 @@ impl D2dRenderer {
         selection: Option<(u32, u32)>,
         scroll_y: f32,
     ) -> Result<()> {
+        let colors = Colors::from(theme);
+        if let Err(e) = self.render_once(hwnd, &colors, caret, selection, scroll_y) {
+            if e.code() == D2DERR_RECREATE_TARGET {
+                // The device is gone; the frame is lost. Rebuild and try ONE
+                // more frame rather than recursing: a target that keeps
+                // failing must not loop forever inside a WndProc.
+                let (cw, ch) = client_px(hwnd)?;
+                self.recreate(hwnd, cw, ch)?;
+                return self.render_once(hwnd, &colors, caret, selection, scroll_y);
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// One frame with no retry: shared by `draw`'s normal and device-loss paths.
+    fn render_once(
+        &self,
+        hwnd: HWND,
+        colors: &Colors,
+        caret: Option<u32>,
+        selection: Option<(u32, u32)>,
+        scroll_y: f32,
+    ) -> Result<()> {
         let (cw, ch) = client_px(hwnd)?;
         let (dpi_x, dpi_y) = self.dpi(hwnd);
         let (frame_w, frame_h) = (cw as f32 * 96.0 / dpi_x, ch as f32 * 96.0 / dpi_y);
@@ -366,7 +390,6 @@ impl D2dRenderer {
             None => Vec::new(),
         };
         let caret_rect = caret.and_then(|pos| self.caret_rect(pos, scroll_y));
-        let colors = Colors::from(theme);
         let pane_sizes = pane_sizes(&self.status_layouts)?;
         let text_bottom = (frame_h - STATUS_HEIGHT).max(0.0);
         let gutter = self.gutter_entries(scroll_y, text_bottom)?;
@@ -379,7 +402,7 @@ impl D2dRenderer {
             paint_frame(
                 target,
                 layout,
-                &colors,
+                colors,
                 &rects,
                 caret_rect.as_ref(),
                 &gutter,
@@ -398,67 +421,6 @@ impl D2dRenderer {
 
         // EndDraw flushes the frame and reports device loss.
         // SAFETY: COM method on a live target; null out-pointers are allowed.
-        if let Err(e) = unsafe { target.rt.EndDraw(None, None) } {
-            if e.code() == D2DERR_RECREATE_TARGET {
-                // The device is gone; the frame is lost. Rebuild and try ONE
-                // more frame rather than recursing: a target that keeps
-                // failing must not loop forever inside a WndProc.
-                self.recreate(hwnd, cw, ch)?;
-                return self.draw_once(hwnd, colors, caret, selection, scroll_y);
-            }
-            return Err(e);
-        }
-        Ok(())
-    }
-
-    /// One frame with no retry: the second half of `draw`'s device-loss path.
-    fn draw_once(
-        &mut self,
-        hwnd: HWND,
-        colors: Colors,
-        caret: Option<u32>,
-        selection: Option<(u32, u32)>,
-        scroll_y: f32,
-    ) -> Result<()> {
-        let (cw, ch) = client_px(hwnd)?;
-        let (dpi_x, dpi_y) = self.dpi(hwnd);
-        let (frame_w, frame_h) = (cw as f32 * 96.0 / dpi_x, ch as f32 * 96.0 / dpi_y);
-        let layout = self
-            .layout
-            .as_ref()
-            .ok_or_else(|| windows::core::Error::from(E_UNEXPECTED))?;
-        let target = self
-            .target
-            .as_ref()
-            .ok_or_else(|| windows::core::Error::from(E_UNEXPECTED))?;
-        let rects = match selection {
-            Some((from, len)) => self.selection_rects(from, len, scroll_y),
-            None => Vec::new(),
-        };
-        let caret_rect = caret.and_then(|pos| self.caret_rect(pos, scroll_y));
-        let pane_sizes = pane_sizes(&self.status_layouts)?;
-        let text_bottom = (frame_h - STATUS_HEIGHT).max(0.0);
-        let gutter = self.gutter_entries(scroll_y, text_bottom)?;
-        let text_x = self.text_origin_x();
-        // SAFETY: as in `draw`.
-        unsafe {
-            paint_frame(
-                target,
-                layout,
-                &colors,
-                &rects,
-                caret_rect.as_ref(),
-                &gutter,
-                self.gutter_width,
-                text_x,
-                scroll_y,
-                &self.status_layouts,
-                &pane_sizes,
-                (frame_w, frame_h),
-            );
-            let _ = ValidateRect(Some(hwnd), None);
-        }
-        // SAFETY: as in `draw`.
         unsafe { target.rt.EndDraw(None, None) }
     }
 

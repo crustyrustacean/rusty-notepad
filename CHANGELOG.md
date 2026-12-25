@@ -5,6 +5,16 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
+## [Unreleased]
+
+### Added
+
+- **Line-number gutter (`View > Line Numbers`)** (#20). Displays 1-based
+  line numbers on the left of the editor (enabled by default, including
+  on a fresh document), leaves wrapped continuation rows blank, widens
+  automatically at 100/1000+ lines, clips above the status bar, and
+  follows Light, Dark, and High Contrast themes.
+
 ## [0.14.0] - 2026-12-24
 
 Undo, Redo and editing improvements: step through edits with Ctrl+Z and
