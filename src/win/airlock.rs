@@ -615,6 +615,29 @@ pub(super) fn open_path(hwnd: HWND, path: std::path::PathBuf) {
     act(hwnd, effects);
 }
 
+/// Format > Font...: show the native ChooseFontW dialog with the current
+/// font. On OK, rebuild the renderer's formats and notify the app layer.
+/// No bundle borrow is live across the modal dialog ([PAIN] #20).
+fn choose_font(hwnd: HWND) {
+    let Some(current) = bundle(hwnd).read(|s| s.font.clone()) else {
+        return;
+    };
+    // PUMPS. Fresh fetches afterwards.
+    let Some(chosen) = super::dialog::choose_font(hwnd, &current) else {
+        return;
+    };
+    let effects = bundle(hwnd)
+        .with_bundle(|b| match b.renderer.set_font(&chosen) {
+            Ok(()) => app::handle_font_chosen(&mut b.state, chosen),
+            Err(e) => {
+                eprintln!("set_font failed: {e}");
+                Effects::none()
+            }
+        })
+        .unwrap_or_else(Effects::none);
+    act(hwnd, effects);
+}
+
 /// File > Save As: ALWAYS the GetSaveFileNameW box, even when the
 /// document has a name - that is the whole feature. On OK, the
 /// document is written to the chosen path and becomes that file: the
@@ -1009,6 +1032,7 @@ fn execute_one(hwnd: HWND, effect: Effect) {
         Effect::OpenDocument => open_file(hwnd),
         Effect::SaveDocument => save_file(hwnd),
         Effect::SaveDocumentAs => save_file_as(hwnd),
+        Effect::ChooseFont => choose_font(hwnd),
         Effect::Paste { clean } => paste_clipboard(hwnd, clean),
         Effect::Quit => close(hwnd),
         Effect::Capture(take) => {

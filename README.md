@@ -22,7 +22,8 @@ Win32 API underneath, and nothing else.
   written. The Save / Don't save / Cancel question on New, Open and Exit.
 - **Look** — light, dark and High Contrast palettes that follow the
   system setting live. Per-monitor DPI awareness. Direct2D +
-  DirectWrite rendering.
+  DirectWrite rendering. Choose any installed font, size, weight, and
+  italic style via `Format > Font...`.
 - **Shell** — status bar (line, column, size, scale); line-number
   gutter on the left (`View > Line Numbers`, on by default, widens
   automatically past 99 lines); scroll by wheel; single instance — a

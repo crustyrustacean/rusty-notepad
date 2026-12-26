@@ -22,6 +22,7 @@ pub enum Command {
     Paste,
     PasteClean,
     SelectAll,
+    FormatFont,
     ViewLineNumbers,
     About,
 }
@@ -41,6 +42,7 @@ impl Command {
             Command::Paste => 202,
             Command::PasteClean => 204,
             Command::SelectAll => 205,
+            Command::FormatFont => 300,
             Command::ViewLineNumbers => 400,
             Command::About => 500,
         }
@@ -60,6 +62,7 @@ impl Command {
             202 => Some(Command::Paste),
             204 => Some(Command::PasteClean),
             205 => Some(Command::SelectAll),
+            300 => Some(Command::FormatFont),
             400 => Some(Command::ViewLineNumbers),
             500 => Some(Command::About),
             _ => None,
@@ -80,6 +83,7 @@ impl Command {
         Command::Paste,
         Command::PasteClean,
         Command::SelectAll,
+        Command::FormatFont,
         Command::ViewLineNumbers,
         Command::About,
     ];
@@ -189,8 +193,11 @@ pub const MENU: &[Menu] = &[
         ],
     },
     Menu {
-        label: "&Format",
-        items: &[],
+        label: "F&ormat",
+        items: &[MenuItem {
+            label: "&Font...",
+            command: Some(Command::FormatFont),
+        }],
     },
     Menu {
         label: "&View",
@@ -378,6 +385,7 @@ mod tests {
             (Command::Paste, 202),
             (Command::PasteClean, 204),
             (Command::SelectAll, 205),
+            (Command::FormatFont, 300),
             (Command::ViewLineNumbers, 400),
             (Command::About, 500),
         ];

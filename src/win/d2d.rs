@@ -24,7 +24,7 @@
 //   layout_size / content_height - the view and the text, in DIPs, for the
 //                                  app's scroll arithmetic
 //   dpi                          - with a target, the target's; else the window's
-//   FONT_FAMILY / FONT_SIZE / MARGIN / STATUS_HEIGHT - the geometry constants
+//   FONT_FAMILY / MARGIN / STATUS_HEIGHT - the geometry constants
 //                                  the airlock and the app reason with
 
 use windows::Win32::Foundation::{HWND, RECT};
@@ -38,10 +38,11 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS,
-    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory,
+    IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -56,11 +57,10 @@ const E_UNEXPECTED: HRESULT = HRESULT(0x8000_FFFF_u32 as i32);
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 pub const FONT_FAMILY: &str = "Consolas";
-pub const FONT_SIZE: f32 = 16.0;
 /// How many columns a tab advances. The font is monospaced, so "a
 /// column" is one character's advance and the tab stop is derived from
-/// it at `FONT_SIZE` (`tab_stop`) - a tab lines up with the caret's
-/// own column moves. The document still holds a real `\t`.
+/// it at the active font size (`tab_stop`) - a tab lines up with the
+/// caret's own column moves. The document still holds a real `\t`.
 pub const TAB_COLUMNS: u32 = 4;
 /// Left/top inset of the text layout within the client area, in DIPs.
 pub const MARGIN: f32 = 8.0;
@@ -133,39 +133,11 @@ impl D2dRenderer {
         // SAFETY: as above; a shared factory is safe to create from any thread.
         let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
 
+        let (text_format, gutter_format, digit_advance) =
+            Self::build_editor_formats(&dwrite, &crate::app::FontSpec::default())?;
         // Empty locale = user default.
         // SAFETY: COM method on a live factory; both HSTRINGs are valid for
         // the call and the format description is all plain values.
-        let text_format = unsafe {
-            dwrite.CreateTextFormat(
-                &windows::core::HSTRING::from(FONT_FAMILY),
-                None,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                FONT_SIZE,
-                &windows::core::HSTRING::from(""),
-            )?
-        };
-        // SAFETY: as above.
-        let gutter_format = unsafe {
-            dwrite.CreateTextFormat(
-                &windows::core::HSTRING::from(FONT_FAMILY),
-                None,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                FONT_SIZE,
-                &windows::core::HSTRING::from(""),
-            )?
-        };
-        // Gutter numbers are right-aligned and never wrap.
-        // SAFETY: COM methods on a live format.
-        unsafe {
-            gutter_format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            gutter_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
-        }
-        // SAFETY: as above.
         let status_format = unsafe {
             dwrite.CreateTextFormat(
                 &windows::core::HSTRING::from(FONT_FAMILY),
@@ -179,21 +151,6 @@ impl D2dRenderer {
         };
         // A status pane never wraps. SAFETY: COM method on a live format.
         unsafe { status_format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)? }
-        // One column's advance, measured from a ten-character run rather
-        // than guessed: stays right if the font or size changes. Used for
-        // both TAB_COLUMNS and the line-number gutter width.
-        // SAFETY: COM methods on a live factory and format; `probe` is a
-        // valid UTF-16 slice and `text_format` was created above.
-        let digit_advance = unsafe {
-            let probe: Vec<u16> = "0123456789".encode_utf16().collect();
-            let ten = dwrite.CreateTextLayout(&probe, &text_format, 3000.0, 300.0)?;
-            let mut m = DWRITE_TEXT_METRICS::default();
-            ten.GetMetrics(&mut m)?;
-            m.widthIncludingTrailingWhitespace / 10.0
-        };
-        let tab_stop = digit_advance * TAB_COLUMNS as f32;
-        // SAFETY: COM method on a live format.
-        unsafe { text_format.SetIncrementalTabStop(tab_stop)? }
 
         Ok(Self {
             factory,
@@ -208,6 +165,89 @@ impl D2dRenderer {
             layout_size: (0.0, 0.0),
             status_layouts: Vec::new(),
         })
+    }
+
+    /// Builds the document format, line-number gutter format, and measured
+    /// single-digit advance for `font`. Called at startup and whenever
+    /// `Format > Font...` picks a new font.
+    fn build_editor_formats(
+        dwrite: &IDWriteFactory,
+        font: &crate::app::FontSpec,
+    ) -> Result<(IDWriteTextFormat, IDWriteTextFormat, f32)> {
+        let family = windows::core::HSTRING::from(font.family.as_str());
+        let locale = windows::core::HSTRING::from("");
+        let weight = DWRITE_FONT_WEIGHT(i32::from(font.weight));
+        let style = if font.italic {
+            DWRITE_FONT_STYLE_ITALIC
+        } else {
+            DWRITE_FONT_STYLE_NORMAL
+        };
+        let size = font.size_dips();
+
+        // Empty locale = user default.
+        // SAFETY: COM method on a live factory; both HSTRINGs are valid for
+        // the call and the format description is all plain values.
+        let text_format = unsafe {
+            dwrite.CreateTextFormat(
+                &family,
+                None,
+                weight,
+                style,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                &locale,
+            )?
+        };
+        // Gutter numbers match the editor's family and size so line heights
+        // align, while staying normal weight/style for legibility.
+        // SAFETY: as above.
+        let gutter_format = unsafe {
+            dwrite.CreateTextFormat(
+                &family,
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                &locale,
+            )?
+        };
+        // Gutter numbers are right-aligned and never wrap.
+        // SAFETY: COM methods on a live format.
+        unsafe {
+            gutter_format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            gutter_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
+        }
+        // One column's advance, measured from a ten-character run rather
+        // than guessed: stays right when the font or size changes. Used for
+        // both TAB_COLUMNS and the line-number gutter width.
+        // SAFETY: COM methods on a live factory and format; `probe` is a
+        // valid UTF-16 slice and `text_format` was created above.
+        let digit_advance = unsafe {
+            let probe: Vec<u16> = "0123456789".encode_utf16().collect();
+            let ten = dwrite.CreateTextLayout(&probe, &text_format, 3000.0, 300.0)?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            ten.GetMetrics(&mut m)?;
+            m.widthIncludingTrailingWhitespace / 10.0
+        };
+        let tab_stop = digit_advance * TAB_COLUMNS as f32;
+        // SAFETY: COM method on a live format.
+        unsafe { text_format.SetIncrementalTabStop(tab_stop)? }
+
+        Ok((text_format, gutter_format, digit_advance))
+    }
+
+    /// Replaces the editor's text and gutter formats with `font`, re-measuring
+    /// `digit_advance` and the incremental tab stop. Drops any cached layout
+    /// so the next paint lays out with the new format.
+    pub fn set_font(&mut self, font: &crate::app::FontSpec) -> Result<()> {
+        let (text_format, gutter_format, digit_advance) =
+            Self::build_editor_formats(&self.dwrite, font)?;
+        self.text_format = text_format;
+        self.gutter_format = gutter_format;
+        self.digit_advance = digit_advance;
+        self.layout = None;
+        Ok(())
     }
 
     pub fn resize(&mut self, hwnd: HWND, width_px: i32, height_px: i32) -> Result<()> {
@@ -1010,6 +1050,48 @@ mod tests {
         assert!(
             gap > line_h * 1.5,
             "line 2 label should be below both wrapped rows of line 1: gap={gap:.2}, line_h={line_h:.2}"
+        );
+    }
+
+    /// Changing the editor font via `set_font` updates `digit_advance` and
+    /// clears any stale layout; subsequent layouts reflect the new size.
+    #[test]
+    fn set_font_updates_line_height_and_digit_advance() {
+        let mut r = D2dRenderer::new().expect("D2D and DWrite factories");
+        let advance_12 = r.digit_advance;
+        let wide: Vec<u16> = "Hg".encode_utf16().collect();
+        // SAFETY: COM method on a live factory; `wide` is valid UTF-16.
+        r.layout = Some(
+            unsafe {
+                r.dwrite
+                    .CreateTextLayout(&wide, &r.text_format, 300.0, 300.0)
+            }
+            .expect("text layout at 12 pt"),
+        );
+        let h_12 = r.line_height();
+
+        let big = crate::app::FontSpec::new("Consolas", 240, 700, true);
+        r.set_font(&big).expect("set_font to 24 pt bold italic");
+        assert!(r.layout.is_none(), "set_font drops stale layout");
+        assert!(
+            r.digit_advance > advance_12 * 1.8,
+            "24 pt digit_advance {} should be ~2x 12 pt {}",
+            r.digit_advance,
+            advance_12
+        );
+
+        // SAFETY: as above.
+        r.layout = Some(
+            unsafe {
+                r.dwrite
+                    .CreateTextLayout(&wide, &r.text_format, 300.0, 300.0)
+            }
+            .expect("text layout at 24 pt"),
+        );
+        let h_24 = r.line_height();
+        assert!(
+            h_24 > h_12 * 1.8,
+            "24 pt line_height {h_24:.2} should be ~2x 12 pt {h_12:.2}"
         );
     }
 }

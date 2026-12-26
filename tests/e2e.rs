@@ -5,7 +5,7 @@
 //!
 //! `#[ignore]`d by default - it needs a visible, UNLOCKED desktop (a
 //! locked one composites nothing; every pixel check reads black). The
-//! gate runs it: `cargo test --test e2e -- --ignored`. Twenty scenarios.
+//! gate runs it: `cargo test --test e2e -- --ignored`. Twenty-one scenarios.
 //! Update this count when adding or removing a scenario. Each `#[test]`
 //! is one scenario; each scenario is a sequence of
 //! `check!`s, and every wait names what it is waiting for.
@@ -1299,6 +1299,113 @@ fn file_new_resets_file_layout() {
         );
 
         app.close()?;
+        Ok(())
+    });
+}
+
+/// Format > Font... opens the native ChooseFontW dialog pre-filled with the
+/// current font (Consolas 12), Cancel leaves the rendered size unchanged,
+/// choosing a larger size (28 pt) visibly grows the rendered text, and
+/// reopening the dialog remembers the new size.
+#[test]
+#[ignore]
+fn format_font_changes_rendered_size() {
+    support::run("format font changes rendered size", || {
+        // Standard Win32 ChooseFontW combo control IDs (dlgs.h):
+        // cmb1 = Font family, cmb3 = Font size.
+        const CMB_FAMILY: i32 = 0x0470;
+        const CMB_SIZE: i32 = 0x0472;
+
+        let mut app = App::launch(&[])?;
+        let menus = win::menu_rows(app.hwnd)?;
+        let font_id = menus
+            .iter()
+            .find(|m| m.label == "Format")
+            .and_then(|m| m.rows.iter().find(|row| row.text == "Font..."))
+            .map(|row| row.id);
+        let Some(font_id) = font_id else {
+            return support::fail("expected Format > Font... menu item");
+        };
+
+        // Measure initial glyph height at the default 12 pt font.
+        app.type_text("HgHgHgHgHgHgHgHgHgHg");
+        let bbox_before = app.text_bbox()?;
+        let h_before = bbox_before.bottom - bbox_before.top;
+        check!(
+            "initial text has a measurable height",
+            h_before > 4,
+            "got h_before={h_before}"
+        );
+
+        // Open Format > Font..., verify pre-filled values, then Cancel.
+        app.command(font_id);
+        let dialog = wait_for(
+            "the Font dialog to appear with its controls",
+            secs(5),
+            || {
+                win::dialogs(app.pid())
+                    .into_iter()
+                    .find(|&d| win::child_by_id(d, CMB_SIZE).is_some())
+            },
+        )?;
+        let family = win::child_text(dialog, CMB_FAMILY).unwrap_or_default();
+        let size = win::child_text(dialog, CMB_SIZE).unwrap_or_default();
+        check!(
+            "the Font dialog is pre-filled with Consolas",
+            family.eq_ignore_ascii_case("Consolas"),
+            "got {family:?}"
+        );
+        check!(
+            "the Font dialog is pre-filled with size 12",
+            size == "12",
+            "got {size:?}"
+        );
+        win::press(dialog, IDCANCEL.0 as u32)?;
+
+        // Open again, pick size 28, press OK, and verify glyphs grow.
+        app.command(font_id);
+        let dialog = wait_for("the Font dialog to reappear", secs(5), || {
+            win::dialogs(app.pid())
+                .into_iter()
+                .find(|&d| win::child_by_id(d, CMB_SIZE).is_some())
+        })?;
+        win::font_dialog_select(dialog, CMB_SIZE, "28")?;
+        win::press(
+            dialog,
+            windows::Win32::UI::WindowsAndMessaging::IDOK.0 as u32,
+        )?;
+
+        let h_after = wait_for(
+            "the rendered text height to grow after changing font size",
+            secs(5),
+            || {
+                let b = app.text_bbox().ok()?;
+                let h = b.bottom - b.top;
+                (h > h_before * 3 / 2).then_some(h)
+            },
+        )?;
+        check!(
+            "28 pt text is noticeably taller than 12 pt text",
+            h_after > h_before * 3 / 2,
+            "before={h_before}, after={h_after}"
+        );
+
+        // Re-open Format > Font... and confirm it remembers size 28.
+        app.command(font_id);
+        let dialog = wait_for("the Font dialog to open a third time", secs(5), || {
+            win::dialogs(app.pid())
+                .into_iter()
+                .find(|&d| win::child_by_id(d, CMB_SIZE).is_some())
+        })?;
+        let remembered = win::child_text(dialog, CMB_SIZE).unwrap_or_default();
+        check!(
+            "reopening Format > Font... remembers the new size (28)",
+            remembered == "28",
+            "got {remembered:?}"
+        );
+        win::press(dialog, IDCANCEL.0 as u32)?;
+
+        app.discard_and_close()?;
         Ok(())
     });
 }

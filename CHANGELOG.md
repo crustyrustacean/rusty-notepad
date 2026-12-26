@@ -14,6 +14,12 @@ Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
   on a fresh document), leaves wrapped continuation rows blank, widens
   automatically at 100/1000+ lines, clips above the status bar, and
   follows Light, Dark, and High Contrast themes.
+- **`Format > Font...`**. Opens the native Windows Font dialog
+  (`ChooseFontW`) pre-filled with the active font (`Consolas`, 12 pt by
+  default) and updates DirectWrite's text and line-number gutter formats,
+  re-measuring the gutter width and tab stops. Survives `File > New` and
+  `File > Open`. Also updates the top-level menu mnemonic to `F&ormat`
+  so `Alt+F` opens `File` without colliding.
 
 ### Fixed
 

@@ -30,7 +30,11 @@
 use std::path::PathBuf;
 
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Gdi::{
+    DEFAULT_CHARSET, GetDC, GetDeviceCaps, LF_FACESIZE, LOGFONTW, LOGPIXELSY, ReleaseDC,
+};
 use windows::Win32::UI::Controls::Dialogs::{
+    CF_INITTOLOGFONTSTRUCT, CF_NOVERTFONTS, CF_SCREENFONTS, CHOOSEFONTW, ChooseFontW,
     GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
     OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
@@ -129,6 +133,89 @@ pub(super) fn choose(
     Some(PathBuf::from(String::from_utf16_lossy(&file[..len])))
 }
 
+/// Converts an OS-blind `FontSpec` into a Win32 `LOGFONTW` at `dpi`
+/// (`LOGPIXELSY`), leaving room for the trailing NUL in `lfFaceName`.
+fn to_logfont(spec: &app::FontSpec, dpi: u32) -> LOGFONTW {
+    let mut lf = LOGFONTW {
+        lfHeight: spec.lf_height(dpi),
+        lfWeight: i32::from(spec.weight),
+        lfItalic: u8::from(spec.italic),
+        lfCharSet: DEFAULT_CHARSET,
+        ..Default::default()
+    };
+    // Reserve the final slot for the NUL terminator.
+    let max_units = (LF_FACESIZE as usize).saturating_sub(1);
+    for (slot, unit) in lf
+        .lfFaceName
+        .iter_mut()
+        .take(max_units)
+        .zip(spec.family.encode_utf16())
+    {
+        *slot = unit;
+    }
+    lf
+}
+
+/// Extracts an OS-blind `FontSpec` from `ChooseFontW`'s output (`LOGFONTW`
+/// and `CHOOSEFONTW::iPointSize`, which is always in tenths of a point).
+fn from_logfont(lf: &LOGFONTW, point_size_tenths: i32) -> app::FontSpec {
+    let len = lf
+        .lfFaceName
+        .iter()
+        .position(|&u| u == 0)
+        .unwrap_or(lf.lfFaceName.len());
+    let family = String::from_utf16_lossy(&lf.lfFaceName[..len]);
+    let size_tenths = if point_size_tenths > 0 {
+        u16::try_from(point_size_tenths).unwrap_or(u16::MAX)
+    } else {
+        app::DEFAULT_FONT_TENTHS_PT
+    };
+    let weight = u16::try_from(lf.lfWeight.max(0)).unwrap_or(app::DEFAULT_FONT_WEIGHT);
+    app::FontSpec::new(family, size_tenths, weight, lf.lfItalic != 0)
+}
+
+/// Shows the native Win32 Font dialog (`ChooseFontW`) pre-filled with
+/// `current`. Returns `None` on Cancel (or dialog failure, logged).
+/// Modal: pumps messages ([PAIN] #20), so nothing from the bundle may be
+/// borrowed across this call.
+pub(super) fn choose_font(hwnd: HWND, current: &app::FontSpec) -> Option<app::FontSpec> {
+    // `ChooseFontW` converts `lfHeight` to point size using the screen DC's
+    // `LOGPIXELSY`. Query it so the pre-filled point size matches at any DPI.
+    // SAFETY: `GetDC(None)` returns the screen DC; released immediately after.
+    let dpi = unsafe {
+        let hdc = GetDC(None);
+        if hdc.is_invalid() {
+            96
+        } else {
+            let y = GetDeviceCaps(Some(hdc), LOGPIXELSY);
+            let _ = ReleaseDC(None, hdc);
+            if y > 0 { y as u32 } else { 96 }
+        }
+    };
+
+    let mut lf = to_logfont(current, dpi);
+    let mut cf = CHOOSEFONTW {
+        lStructSize: std::mem::size_of::<CHOOSEFONTW>() as u32,
+        hwndOwner: hwnd,
+        lpLogFont: &mut lf,
+        Flags: CF_INITTOLOGFONTSTRUCT | CF_SCREENFONTS | CF_NOVERTFONTS,
+        ..Default::default()
+    };
+
+    // SAFETY: `cf` is sized with `size_of::<CHOOSEFONTW>()` and `lf` outlives
+    // the call. Modal dialog pumps messages ([PAIN] #20).
+    let ok = unsafe { ChooseFontW(&mut cf) };
+    if !ok.as_bool() {
+        // SAFETY: plain query, no arguments.
+        let err = unsafe { windows::Win32::UI::Controls::Dialogs::CommDlgExtendedError() };
+        if err.0 != 0 {
+            eprintln!("font dialog failed: CommDlgExtendedError = {:#x}", err.0);
+        }
+        return None;
+    }
+    Some(from_logfont(&lf, cf.iPointSize))
+}
+
 #[cfg(test)]
 // Tests unwrap: that is what tests are for.
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -188,5 +275,26 @@ mod tests {
             .encode_utf16()
             .collect();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn font_spec_round_trips_through_logfont() {
+        let spec = crate::app::FontSpec::new("Cascadia Mono", 140, 700, true);
+        let lf = super::to_logfont(&spec, 96);
+        assert_eq!(lf.lfHeight, -19); // -(14.0 * 96 / 72).round()
+        assert_eq!(lf.lfWeight, 700);
+        assert_eq!(lf.lfItalic, 1);
+        let back = super::from_logfont(&lf, 140);
+        assert_eq!(back, spec);
+    }
+
+    #[test]
+    fn long_font_family_truncates_with_nul() {
+        let long = "A".repeat(64);
+        let spec = crate::app::FontSpec::new(long, 120, 400, false);
+        let lf = super::to_logfont(&spec, 96);
+        assert_eq!(lf.lfFaceName[lf.lfFaceName.len() - 1], 0);
+        let back = super::from_logfont(&lf, 120);
+        assert_eq!(back.family.len(), lf.lfFaceName.len() - 1);
     }
 }

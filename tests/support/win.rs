@@ -730,6 +730,36 @@ pub fn file_dialog_answer(h: HWND, edit: HWND, name: &str) -> super::app::Result
     press(h, IDOK.0 as u32)
 }
 
+/// Select `value` in a `ChooseFontW` ComboBox (`cmb1` = 0x0470, `cmb3` = 0x0472)
+/// and notify the dialog with `CBN_SELCHANGE` so the dialog updates its internal
+/// `LOGFONTW` / `iPointSize` before `IDOK` is pressed.
+pub fn font_dialog_select(dialog: HWND, combo_id: i32, value: &str) -> super::app::Result<()> {
+    const CB_SELECTSTRING: u32 = 0x014D;
+    const CBN_SELCHANGE: usize = 1;
+    let combo = child_by_id(dialog, combo_id).ok_or_else(|| {
+        super::app::Failure(format!("missing combo {combo_id:#x} in font dialog"))
+    })?;
+    let w: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `combo` is a live child of `dialog`; `w` is NUL-terminated and
+    // outlives `SendMessageW`.
+    unsafe {
+        let _ = SendMessageW(
+            combo,
+            CB_SELECTSTRING,
+            Some(WPARAM(usize::MAX)),
+            Some(LPARAM(w.as_ptr() as isize)),
+        );
+        let wp = (CBN_SELCHANGE << 16) | (combo_id as usize & 0xFFFF);
+        let _ = SendMessageW(
+            dialog,
+            WM_COMMAND,
+            Some(WPARAM(wp)),
+            Some(LPARAM(combo.0 as isize)),
+        );
+    }
+    Ok(())
+}
+
 /// Debugging aid, for the day a control id is wrong: every descendant
 /// of `h` with its id, class and text, on stderr. How [PAIN] #54 was
 /// found.

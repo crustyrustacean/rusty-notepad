@@ -17,6 +17,7 @@ mod command;
 mod config;
 mod consent;
 mod edit;
+mod font;
 mod history;
 mod notice;
 #[cfg(test)]
@@ -35,6 +36,7 @@ pub use edit::{
     handle_char, handle_click, handle_delete, handle_double_click, handle_drag, handle_drag_end,
     handle_move, handle_paste, word_bounds,
 };
+pub use font::{DEFAULT_FONT_FAMILY, DEFAULT_FONT_TENTHS_PT, DEFAULT_FONT_WEIGHT, FontSpec};
 pub use notice::{Incident, Notice, Question, Severity, about, describe};
 pub use theme::{
     DARK, HIGH_CONTRAST, LIGHT, Rgba, Theme, ThemeChoice, handle_settings_changed, luma, theme_for,
@@ -108,6 +110,9 @@ pub struct AppState {
     /// Whether the left-hand line-number gutter is shown (View > Line Numbers).
     /// A view preference, so it survives File > New and File > Open.
     pub show_line_numbers: bool,
+    /// The editor's chosen font (Format > Font...). A view preference, so it
+    /// survives File > New and File > Open.
+    pub font: FontSpec,
     /// A pointer drag is in progress: a press started a selection and
     /// moves extend it until an Up or a lost capture ends it.
     pub dragging: bool,
@@ -139,6 +144,7 @@ impl Default for AppState {
             caret_at_last_paint: None,
             theme: Theme::default(),
             show_line_numbers: true,
+            font: FontSpec::default(),
             dragging: false,
             pending: None,
         }
@@ -291,6 +297,9 @@ pub enum Effect {
     Paste {
         clean: bool,
     },
+    /// Open the native font chooser dialog with the current `AppState::font`.
+    /// On OK, the floor applies it and calls [`handle_font_chosen`].
+    ChooseFont,
     /// Take (true) or release (false) the mouse capture. A drag asks for
     /// the capture so moves keep arriving outside the client area, and
     /// its ending asks for the release. Windows may take it back first;
@@ -411,6 +420,7 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
             s.goal_x = None;
             Effects::one(Effect::CaretMoved)
         }
+        Command::FormatFont => Effects::one(Effect::ChooseFont),
         Command::ViewLineNumbers => {
             s.show_line_numbers = !s.show_line_numbers;
             // Toggling the gutter changes the text wrap width, which can
@@ -419,6 +429,20 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
             Effects::one(Effect::Changed)
         }
     }
+}
+
+/// Applies a font chosen in `Format > Font...`. Changing the font is a view
+/// preference: it never dirties the document, survives `File > New` and
+/// `File > Open`, and re-reveals the caret on the next paint because line
+/// height and wrap width may have changed.
+pub fn handle_font_chosen(s: &mut AppState, font: FontSpec) -> Effects {
+    if s.font == font {
+        return Effects::none();
+    }
+    s.font = font;
+    s.goal_x = None;
+    s.forget_caret();
+    Effects::one(Effect::Changed)
 }
 
 impl AppState {
@@ -1154,5 +1178,37 @@ mod history_tests {
             assert!(shortcut(&mut s, 'Z').is_empty());
             assert!(shortcut(&mut s, 'Y').is_empty());
         }
+    }
+
+    #[test]
+    fn format_font_command_and_chosen_font_lifecycle() {
+        let mut s = AppState {
+            goal_x: Some(42.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            handle_command(&mut s, Command::FormatFont).as_slice(),
+            &[Effect::ChooseFont]
+        );
+
+        // Picking the exact same font is a no-op.
+        assert!(handle_font_chosen(&mut s, FontSpec::default()).is_empty());
+        assert_eq!(s.goal_x, Some(42.0));
+
+        // Picking a new font updates state, clears goal_x, keeps doc clean.
+        let bigger = FontSpec::new("Segoe UI", 240, 700, true);
+        assert_eq!(
+            handle_font_chosen(&mut s, bigger.clone()).as_slice(),
+            &[Effect::Changed]
+        );
+        assert_eq!(s.font, bigger);
+        assert_eq!(s.goal_x, None);
+        assert!(!s.dirty);
+
+        // View preference: survives File > New (reset) and File > Open.
+        s.reset();
+        assert_eq!(s.font, bigger);
+        handle_open_done(&mut s, "hello".into(), "a.txt".into());
+        assert_eq!(s.font, bigger);
     }
 }
