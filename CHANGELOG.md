@@ -5,7 +5,9 @@ Notable changes to rusty-notepad. The format follows
 the tag. The full story of each change is in the commit it names, and the
 Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
 
-## [Unreleased]
+## [0.15.0] - 2027-01-01
+
+Native font selection, a line-number gutter, and fresh file defaults for new documents.
 
 ### Added
 
@@ -27,6 +29,11 @@ Win32 surprises have numbers in `win32-boilerplate`'s README ([PAIN] n).
   now resets `file_layout` back to `Layout::NEW` (CRLF, no BOM) so a new
   document created after opening a UTF-8 BOM or LF file does not inherit
   the previous file's BOM or line endings when saved.
+
+### Verification
+
+- The automated gate checks menu wiring and rendered results, not real
+  keyboard shortcuts, physical menu clicks, or install/uninstall.
 
 ## [0.14.0] - 2026-12-24
 
